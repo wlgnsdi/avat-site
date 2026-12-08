@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>어바트 · 두뇌 게임 개발사</title>
+  <meta name="description" content="어바트는 논리 퍼즐과 전략 게임 앱 Plan Play를 만드는 모바일 게임 개발사입니다. avat is a mobile game studio behind Plan Play.">
+  <link rel="icon" href="icon.png">
+  <meta name="theme-color" content="#111613">
+  <link rel="stylesheet" href="style.css">
+  <script>
+    // 브라우저 언어가 한국어가 아니면 영어로 시작하고, 사용자가 고른 언어는 기억합니다.
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem('lang'); } catch (e) {}
+      var lang = saved || ((navigator.language || 'ko').toLowerCase().indexOf('ko') === 0 ? 'ko' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+</head>
+<body>
+<main>
+  <header class="site">
+    <img class="mark" src="icon.png" alt="" width="48" height="48">
+    <div class="brand">
+      <small>avat</small>
+      <strong><span class="ko">어바트</span><span class="en">avat</span></strong>
+    </div>
+    <div class="lang-switch" role="group" aria-label="Language">
+      <button type="button" data-lang="ko">한국어</button>
+      <button type="button" data-lang="en">EN</button>
+    </div>
+  </header>
+
+  <h1>
+    <span class="ko">생각하는 즐거움을 만드는<br>모바일 게임 스튜디오</span>
+    <span class="en">A mobile game studio<br>for people who love to think</span>
+  </h1>
+  <p class="lead">
+    <span class="ko">어바트는 논리 퍼즐과 전략 게임을 직접 기획하고 개발하는 1인 게임 개발사입니다.</span>
+    <span class="en">avat is an independent studio that designs and develops logic puzzle and strategy games for mobile.</span>
+  </p>
+
+  <h2><span class="ko">서비스</span><span class="en">Our app</span></h2>
+  <div class="card product">
+    <img class="mark" src="icon.png" alt="Plan Play" width="64" height="64">
+    <div>
+      <h3>Plan Play</h3>
+      <p class="ko">퍼즐과 전략 게임 7종을 초급부터 고급까지 내 속도로 풀어보는 두뇌 게임 앱입니다. 같은 문제로 겨루는 챌린지 랭킹과 친구 랭킹도 있습니다.</p>
+      <p class="en">A brain game app with seven puzzle and strategy games, from beginner to expert. Compete with friends and other players on the same daily challenges.</p>
+      <p class="muted"><span class="ko">iOS · Android 출시 준비 중</span><span class="en">Coming soon to iOS and Android</span></p>
+      <nav class="links small">
+        <a href="privacy.html"><span class="ko">개인정보처리방침</span><span class="en">Privacy Policy</span></a>
+        <a class="secondary" href="terms.html"><span class="ko">이용약관</span><span class="en">Terms of Service</span></a>
+      </nav>
+    </div>
+  </div>
+
+  <h2><span class="ko">문의</span><span class="en">Contact</span></h2>
+  <p>
+    <span class="ko">제휴, 앱 이용, 개인정보 관련 문의는 아래 메일로 보내주세요.</span>
+    <span class="en">For partnership, support, or privacy inquiries, please email us.</span>
+    <br><a href="mailto:hello@ux-prep.com">hello@ux-prep.com</a>
+  </p>
+
+  <h2><span class="ko">사업자 정보</span><span class="en">Company information</span></h2>
+  <table>
+    <tr><th><span class="ko">상호</span><span class="en">Company name</span></th>
+        <td>어바트 (avat)</td></tr>
+    <tr><th><span class="ko">대표자</span><span class="en">Representative</span></th>
+        <td><span class="ko">류지훈</span><span class="en">Jihun Ryu</span></td></tr>
+    <tr><th><span class="ko">사업자등록번호</span><span class="en">Business registration no.</span></th>
+        <td>835-52-00915</td></tr>
+    <tr><th><span class="ko">주소</span><span class="en">Address</span></th>
+        <td><span class="ko">경기도 안양시 동안구 부림로 80, 606동 309호</span><span class="en">309-ho, 606-dong, 80 Burim-ro, Dongan-gu, Anyang-si, Gyeonggi-do, Republic of Korea</span></td></tr>
+    <tr><th><span class="ko">이메일</span><span class="en">Email</span></th>
+        <td><a href="mailto:hello@ux-prep.com">hello@ux-prep.com</a></td></tr>
+  </table>
+
+  <footer>
+    © 2026 <span class="ko">어바트</span><span class="en">avat</span> ·
+    <a href="privacy.html"><span class="ko">개인정보처리방침</span><span class="en">Privacy</span></a>
+    <a href="terms.html"><span class="ko">이용약관</span><span class="en">Terms</span></a>
+  </footer>
+</main>
+<script>
+  document.querySelectorAll('.lang-switch button').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var lang = btn.getAttribute('data-lang');
+      document.documentElement.lang = lang;
+      try { localStorage.setItem('lang', lang); } catch (e) {}
+    });
+  });
+</script>
+</body>
+</html>
