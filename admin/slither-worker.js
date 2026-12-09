@@ -1,5 +1,5 @@
 // Runs the slitherlink solver off the page's main thread.
-importScripts('slither.js?v=20261210b');
+importScripts('slither.js?v=20261211a');
 
 self.onmessage = function (event) {
   const job = event.data;

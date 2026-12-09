@@ -72,6 +72,10 @@
     invalid_email: '이메일 형식이 올바르지 않습니다.',
     invalid_role: '역할이 올바르지 않습니다.',
     admin_not_found: '관리자 목록에 없는 이메일입니다.',
+    invalid_platform: '플랫폼이 올바르지 않습니다.',
+    invalid_version: '버전은 1.2.3처럼 숫자 세 자리로 입력하세요.',
+    min_above_latest: '최소 지원 버전은 최신 버전보다 높을 수 없습니다.',
+    invalid_store_url: '스토어 주소는 https://, itms-apps://, market:// 로 시작해야 합니다.',
   };
 
   const state = { me: null, route: null };
@@ -208,6 +212,7 @@
     'user.unban': '정지 해제', 'user.delete': '계정 삭제', 'score.remove': '랭킹 기록 삭제',
     'challenge.create': '챌린지 생성', 'challenge.update': '챌린지 수정', 'challenge.delete': '챌린지 삭제',
     'admin.set': '관리자 지정', 'admin.remove': '관리자 제외',
+    'app_release.update': '앱 버전 수정',
   };
 
   function table(columns, rows, options) {
@@ -397,6 +402,7 @@
     ['challenges', '챌린지'],
     ['users', '가입자'],
     ['purchases', '결제 내역'],
+    ['releases', '앱 버전'],
     ['admins', '관리자'],
     ['audit', '활동 기록'],
   ];
@@ -432,6 +438,7 @@
       else if (section === 'users' && arg) await pageUser(decodeURIComponent(arg));
       else if (section === 'users') await pageUsers();
       else if (section === 'purchases') await pagePurchases();
+      else if (section === 'releases') await pageReleases();
       else if (section === 'admins') await pageAdmins();
       else if (section === 'audit') await pageAudit();
       else await pageDashboard();
@@ -655,7 +662,7 @@
   let worker = null;
   let jobSeq = 0;
   function runWorker(job, onProgress) {
-    if (!worker) worker = new Worker('slither-worker.js?v=20261210b');
+    if (!worker) worker = new Worker('slither-worker.js?v=20261211a');
     const id = ++jobSeq;
     return new Promise((resolve, reject) => {
       const listener = (event) => {
@@ -1298,6 +1305,85 @@
           { label: '상태', render: (r) => r.status === 'refunded' ? h('span', { class: 'badge danger' }, '환불') : h('span', { class: 'badge' }, '지급') },
           { label: '환경', render: (r) => r.environment === 'production' ? '실결제' : (r.environment || '—') },
         ], rows, { empty: '결제 내역이 없습니다.' })),
+    ]);
+  }
+
+  // ---------------------------------------------------------------------
+  // App versions (public.app_release_policy)
+  // ---------------------------------------------------------------------
+  const VERSION_RE = /^\d+\.\d+\.\d+$/;
+  function compareVersions(a, b) {
+    const x = a.split('.').map(Number);
+    const y = b.split('.').map(Number);
+    for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+  }
+  const PLATFORMS = [
+    { key: 'android', label: 'Android (Google Play)', urlHint: '비워 두면 Play 스토어 앱 페이지(com.daydrawinglab.angelgame)로 엽니다.' },
+    { key: 'ios', label: 'iOS (App Store)', urlHint: '필수. 예: https://apps.apple.com/app/id1234567890 — 비어 있으면 앱에서 스토어를 열 수 없습니다.' },
+  ];
+
+  async function pageReleases() {
+    loading('releases', '앱 버전');
+    const rows = await rpc('admin_list_app_releases');
+    const byPlatform = Object.fromEntries(rows.map((r) => [r.platform, r]));
+
+    function releaseCard(platform) {
+      const current = byPlatform[platform.key] || { latest_version: '1.0.0', min_supported_version: '0.0.0', store_url: '' };
+      const latest = h('input', { class: 'input mono', value: current.latest_version, placeholder: '1.2.0', inputmode: 'decimal' });
+      const min = h('input', { class: 'input mono', value: current.min_supported_version, placeholder: '1.0.0', inputmode: 'decimal' });
+      const url = h('input', { class: 'input', value: current.store_url || '', placeholder: platform.key === 'ios' ? 'https://apps.apple.com/app/id…' : '(기본값 사용)' });
+      const save = h('button', { class: 'btn', type: 'submit' }, '저장');
+      const missingUrl = platform.key === 'ios' && !current.store_url;
+      const form = h('form', null,
+        h('div', { class: 'form-grid' },
+          h('label', { class: 'field' }, '최신 버전 (권장 업데이트)', latest),
+          h('label', { class: 'field' }, '최소 지원 버전 (강제 업데이트)', min),
+          h('label', { class: 'field wide' }, '스토어 주소', url, h('span', { class: 'muted small' }, platform.urlHint))),
+        h('div', { class: 'row end' }, save));
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const next = { latest: latest.value.trim(), min: min.value.trim(), url: url.value.trim() };
+        if (!VERSION_RE.test(next.latest) || !VERSION_RE.test(next.min)) { toast(ERRORS.invalid_version, true); return; }
+        if (compareVersions(next.min, next.latest) > 0) { toast(ERRORS.min_above_latest, true); return; }
+        const changes = [];
+        if (next.latest !== current.latest_version) changes.push('최신 버전 ' + current.latest_version + ' → ' + next.latest + ': 이보다 낮은 앱에 "나중에"로 닫을 수 있는 업데이트 안내가 뜹니다.');
+        if (next.min !== current.min_supported_version) {
+          changes.push(compareVersions(next.min, current.min_supported_version) > 0
+            ? '최소 지원 버전 ' + current.min_supported_version + ' → ' + next.min + ': ' + next.min + '보다 낮은 앱은 업데이트하기 전까지 쓸 수 없습니다. 옛 버전이 실제로 고장 나는 경우에만 올리세요.'
+            : '최소 지원 버전 ' + current.min_supported_version + ' → ' + next.min + ': 강제 업데이트 대상이 줄어듭니다.');
+        }
+        if (next.url !== (current.store_url || '')) changes.push('스토어 주소를 바꿉니다.');
+        if (!changes.length) { toast('바뀐 내용이 없습니다.'); return; }
+        const forcing = compareVersions(next.min, current.min_supported_version) > 0;
+        const ok = await ask({
+          title: platform.label + ' 버전 정책을 바꿀까요?',
+          message: changes.join(' ') + ' 스토어 심사가 끝나 새 버전을 받을 수 있는지 먼저 확인하세요.',
+          confirm: forcing ? '강제 업데이트 적용' : '저장',
+          danger: forcing,
+        });
+        if (!ok) return;
+        const done = await act(save, () => rpc('admin_set_app_release', {
+          p_platform: platform.key, p_latest_version: next.latest,
+          p_min_supported_version: next.min, p_store_url: next.url || null,
+        }).then(() => true), '저장했습니다. 앱은 다음 실행 때부터 반영합니다.');
+        if (done) route();
+      });
+      return h('div', { class: 'card' },
+        h('div', { class: 'row' }, h('h2', { class: 'spacer' }, platform.label),
+          h('span', { class: 'muted small' }, current.updated_at ? '수정 ' + fmtDate(current.updated_at) : '아직 없음')),
+        missingUrl ? h('div', { class: 'notice warn' }, 'App Store 주소가 비어 있어 iOS에서는 업데이트 버튼이 스토어를 열지 못합니다.') : null,
+        form);
+    }
+
+    shell('releases', [
+      h('div', { class: 'page-head' }, h('h1', null, '앱 버전')),
+      h('div', { class: 'notice' },
+        '앱은 실행할 때와 12시간 넘게 쉬었다 돌아올 때 이 값을 확인합니다. ',
+        h('strong', null, '최신 버전'), '보다 낮으면 닫을 수 있는 안내(나중에 누르면 3일 뒤 다시), ',
+        h('strong', null, '최소 지원 버전'), '보다 낮으면 닫을 수 없는 안내가 뜹니다. ',
+        '새 버전이 스토어에 공개된 뒤 최신 버전을 올리고, 최소 지원 버전은 서버 변경·랭킹 규칙 변경·보안 문제처럼 옛 버전이 실제로 고장 날 때만 올리세요.'),
+      h('div', { class: 'grid two' }, PLATFORMS.map(releaseCard)),
     ]);
   }
 
