@@ -1,0 +1,1142 @@
+// Plan Play admin console. Every permission check happens in the database
+// (admin_* RPCs); this page only signs in and calls them.
+(function () {
+  'use strict';
+
+  const SUPABASE_URL = 'https://ykjklquukbscstckpjrk.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_jPT_8MEs_HFUxaQyf89qjQ_rVaRqOej';
+  const PAGE_SIZE = 50;
+
+  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+    auth: { persistSession: true, autoRefreshToken: true, storageKey: 'planplay-admin-auth' },
+  });
+
+  const DIFFICULTIES = ['초급', '보통', '도전', '고급'];
+  const GAME_TITLES = { slitherlink: '울타리 치기' };
+  const DEFAULTS = {
+    초급: { size: 5, area: 5, clues: 12 },
+    보통: { size: 7, area: 10, clues: 26 },
+    도전: { size: 8, area: 16, clues: 30 },
+    고급: { size: 10, area: 24, clues: 40 },
+  };
+
+  const ERRORS = {
+    authentication_required: '로그인이 필요합니다.',
+    admin_required: '관리자 권한이 없는 계정입니다.',
+    owner_required: '소유자(owner)만 할 수 있습니다.',
+    invalid_page: '목록 요청 범위가 올바르지 않습니다.',
+    user_not_found: '회원을 찾을 수 없습니다.',
+    invalid_delta: '열쇠 수는 -1000~1000 사이, 0이 아니어야 합니다.',
+    memo_required: '사유를 2자 이상 입력하세요.',
+    insufficient_keys: '회수할 만큼 열쇠가 없습니다.',
+    invalid_display_name: '닉네임은 1~32자여야 합니다.',
+    invalid_ban_days: '정지 기간이 올바르지 않습니다.',
+    cannot_target_self: '자기 자신에게는 할 수 없습니다.',
+    cannot_target_admin: '관리자 계정에는 할 수 없습니다. 먼저 관리자에서 제외하세요.',
+    score_not_found: '기록을 찾을 수 없습니다.',
+    invalid_challenge_id: 'ID는 영문 소문자·숫자·_·-로 3~64자여야 합니다.',
+    challenge_id_taken: '이미 있는 챌린지 ID입니다.',
+    unsupported_game: '아직 울타리 치기만 챌린지로 만들 수 있습니다.',
+    invalid_difficulty: '난이도가 올바르지 않습니다.',
+    invalid_window: '기간이 올바르지 않습니다. 종료가 시작보다 뒤이고 지금보다 뒤여야 합니다.',
+    invalid_title: '표시 이름은 60자 이하여야 합니다.',
+    invalid_puzzle: '퍼즐 데이터 형식이 올바르지 않습니다.',
+    invalid_puzzle_size: '보드 크기는 4~10이어야 합니다.',
+    invalid_puzzle_clues: '단서 데이터가 올바르지 않습니다.',
+    puzzle_has_no_clues: '단서를 하나 이상 공개해야 합니다.',
+    invalid_answer: '정답 데이터가 올바르지 않습니다.',
+    invalid_answer_edge: '정답 선분이 보드를 벗어났습니다.',
+    answer_not_single_loop: '정답이 하나의 닫힌 고리가 아닙니다.',
+    clue_mismatch: '단서 숫자가 정답과 맞지 않습니다.',
+    challenge_not_found: '챌린지를 찾을 수 없습니다.',
+    challenge_already_started: '이미 시작한 챌린지는 시작 시각을 바꿀 수 없습니다.',
+    challenge_already_ended: '이미 끝난 챌린지는 종료 시각을 바꿀 수 없습니다.',
+    challenge_has_plays: '플레이 기록이 있는 챌린지는 삭제할 수 없습니다. 대신 종료하세요.',
+    invalid_email: '이메일 형식이 올바르지 않습니다.',
+    invalid_role: '역할이 올바르지 않습니다.',
+    admin_not_found: '관리자 목록에 없는 이메일입니다.',
+  };
+
+  const state = { me: null, route: null };
+  const app = document.getElementById('app');
+
+  // ---------------------------------------------------------------------
+  // DOM helpers. Text always goes in as text nodes, never as HTML.
+  // ---------------------------------------------------------------------
+  function h(tag, attrs, ...children) {
+    const el = document.createElement(tag);
+    if (attrs) {
+      for (const [key, value] of Object.entries(attrs)) {
+        if (value == null || value === false) continue;
+        if (key === 'class') el.className = value;
+        else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+        else if (key === 'value') el.value = value;
+        else if (value === true) el.setAttribute(key, '');
+        else el.setAttribute(key, value);
+      }
+    }
+    append(el, children);
+    return el;
+  }
+  function append(el, children) {
+    for (const child of children.flat(Infinity)) {
+      if (child == null || child === false) continue;
+      el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return el;
+  }
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function s(tag, attrs, ...children) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+      else el.setAttribute(key, value);
+    }
+    for (const child of children.flat()) {
+      if (child == null) continue;
+      el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return el;
+  }
+
+  function toast(message, isError) {
+    const el = h('div', { class: 'toast' + (isError ? ' error' : '') }, message);
+    document.getElementById('toasts').append(el);
+    setTimeout(() => el.remove(), isError ? 6000 : 3000);
+  }
+
+  function errorText(error) {
+    const raw = (error && (error.message || error.error_description || error.msg)) || String(error);
+    for (const [code, text] of Object.entries(ERRORS)) {
+      if (raw.includes(code)) return text;
+    }
+    if (/Invalid login credentials/i.test(raw)) return '이메일 또는 비밀번호가 맞지 않습니다.';
+    if (/Signups not allowed|User not found/i.test(raw)) return '가입된 계정이 없습니다. 앱에서 먼저 가입하세요.';
+    if (/expired|invalid.*otp|Token has expired/i.test(raw)) return '코드가 틀렸거나 만료되었습니다.';
+    if (/rate limit|security purposes/i.test(raw)) return '요청이 너무 잦습니다. 잠시 후 다시 시도하세요.';
+    if (/Failed to fetch|NetworkError/i.test(raw)) return '서버에 연결할 수 없습니다.';
+    return raw;
+  }
+
+  async function rpc(name, params) {
+    const { data, error } = await sb.rpc(name, params || {});
+    if (error) {
+      if (/admin_required|JWT expired|authentication_required/.test(error.message || '')) {
+        // Lost the session or the admin role: back to the sign-in screen.
+        if (!/admin_required/.test(error.message || '') || state.me) {
+          setTimeout(boot, 0);
+        }
+      }
+      throw error;
+    }
+    return data;
+  }
+
+  // Runs an action, shows success or the translated error.
+  async function act(button, work, success) {
+    if (button) button.disabled = true;
+    try {
+      const result = await work();
+      if (success) toast(success);
+      return result;
+    } catch (error) {
+      toast(errorText(error), true);
+      return undefined;
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Formatting
+  // ---------------------------------------------------------------------
+  const dateFmt = new Intl.DateTimeFormat('ko-KR', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+  function fmtDate(value) {
+    if (!value) return '—';
+    return dateFmt.format(new Date(value));
+  }
+  function fmtMs(ms) {
+    if (ms == null) return '—';
+    const total = ms / 1000;
+    const m = Math.floor(total / 60);
+    const sec = (total - m * 60).toFixed(1).padStart(4, '0');
+    return m + ':' + sec;
+  }
+  function fmtNum(n) { return Number(n || 0).toLocaleString('ko-KR'); }
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function toLocalInput(value) {
+    const d = new Date(value);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+      'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function fromLocalInput(text) {
+    const d = new Date(text);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  function gameLabel(id, difficulty) {
+    return (GAME_TITLES[id] || id) + (difficulty ? ' · ' + difficulty : '');
+  }
+  const STATUS_TEXT = { active: '진행 중', scheduled: '예정', ended: '종료' };
+  function statusBadge(status) {
+    return h('span', { class: 'badge ' + status }, STATUS_TEXT[status] || status);
+  }
+  const REASON_TEXT = {
+    welcome: '가입 보상', daily: '일일 보상', ad: '광고 보상', guest_import: '게스트 이전',
+    purchase: '구매', spend: '사용', refund: '환불', admin: '관리자 조정',
+  };
+  const ACTION_TEXT = {
+    'keys.adjust': '열쇠 조정', 'user.profile': '프로필 수정', 'user.ban': '이용 정지',
+    'user.unban': '정지 해제', 'user.delete': '계정 삭제', 'score.remove': '랭킹 기록 삭제',
+    'challenge.create': '챌린지 생성', 'challenge.update': '챌린지 수정', 'challenge.delete': '챌린지 삭제',
+    'admin.set': '관리자 지정', 'admin.remove': '관리자 제외',
+  };
+
+  function table(columns, rows, options) {
+    const opts = options || {};
+    if (!rows.length) return h('div', { class: 'empty' }, opts.empty || '내용이 없습니다.');
+    return h('div', { class: 'table-wrap' },
+      h('table', null,
+        h('thead', null, h('tr', null, columns.map((c) => h('th', { class: c.num ? 'num' : null }, c.label)))),
+        h('tbody', null, rows.map((row) => h('tr', {
+          class: opts.onRow ? 'click' : null,
+          onclick: opts.onRow ? () => opts.onRow(row) : null,
+        }, columns.map((c) => h('td', { class: c.num ? 'num' : (c.class || null) }, c.render(row))))))));
+  }
+
+  // ---------------------------------------------------------------------
+  // Dialog: ask for confirmation and optional inputs.
+  // ---------------------------------------------------------------------
+  function ask(options) {
+    const dialog = document.getElementById('dialog');
+    dialog.replaceChildren();
+    return new Promise((resolve) => {
+      const inputs = {};
+      const form = h('form', { method: 'dialog' },
+        h('h2', null, options.title),
+        options.message ? h('p', null, options.message) : null,
+        (options.fields || []).map((f) => {
+          const input = f.type === 'select'
+            ? h('select', { class: 'input' }, f.options.map((o) => h('option', { value: o.value }, o.label)))
+            : f.type === 'textarea'
+              ? h('textarea', { class: 'input', rows: 3, placeholder: f.placeholder || '' })
+              : h('input', { class: 'input', type: f.type || 'text', placeholder: f.placeholder || '', step: f.step || null });
+          if (f.value != null) input.value = f.value;
+          inputs[f.name] = input;
+          return h('label', { class: 'field' }, f.label, input);
+        }),
+        h('div', { class: 'row end' },
+          h('button', { type: 'button', class: 'btn ghost', onclick: () => { dialog.close(); resolve(null); } }, '취소'),
+          h('button', { type: 'submit', class: 'btn ' + (options.danger ? 'danger' : '') }, options.confirm || '확인')));
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const values = {};
+        for (const [name, input] of Object.entries(inputs)) values[name] = input.value;
+        if (options.validate) {
+          const problem = options.validate(values);
+          if (problem) { toast(problem, true); return; }
+        }
+        dialog.close();
+        resolve(values);
+      });
+      dialog.addEventListener('cancel', () => resolve(null), { once: true });
+      dialog.append(form);
+      dialog.showModal();
+      const first = form.querySelector('input, select, textarea');
+      if (first) first.focus();
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Sign-in
+  // ---------------------------------------------------------------------
+  function renderLogin(message) {
+    let mode = 'password';
+    let codeSentTo = null;
+    const card = h('div', { class: 'card' });
+    function draw() {
+      const email = h('input', { class: 'input', type: 'email', autocomplete: 'username', required: true, placeholder: 'admin@example.com', value: codeSentTo || '' });
+      const password = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', required: true });
+      const code = h('input', { class: 'input', inputmode: 'numeric', autocomplete: 'one-time-code', required: true, placeholder: '이메일로 받은 코드' });
+      const submit = h('button', { class: 'btn lime', type: 'submit' }, mode === 'password' ? '로그인' : codeSentTo ? '코드 확인' : '코드 받기');
+      const form = h('form', { class: 'grid' },
+        h('label', { class: 'field' }, '이메일', email),
+        mode === 'password' ? h('label', { class: 'field' }, '비밀번호', password) : null,
+        mode === 'code' && codeSentTo ? h('label', { class: 'field' }, '확인 코드', code) : null,
+        submit);
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        submit.disabled = true;
+        try {
+          if (mode === 'password') {
+            const { error } = await sb.auth.signInWithPassword({ email: email.value.trim(), password: password.value });
+            if (error) throw error;
+            await boot();
+          } else if (!codeSentTo) {
+            const { error } = await sb.auth.signInWithOtp({ email: email.value.trim(), options: { shouldCreateUser: false } });
+            if (error) throw error;
+            codeSentTo = email.value.trim();
+            toast('확인 코드를 보냈습니다.');
+            draw();
+          } else {
+            const { error } = await sb.auth.verifyOtp({ email: codeSentTo, token: code.value.trim(), type: 'email' });
+            if (error) throw error;
+            await boot();
+          }
+        } catch (error) {
+          toast(errorText(error), true);
+        } finally {
+          submit.disabled = false;
+        }
+      });
+      card.replaceChildren();
+      append(card, [
+        h('div', { class: 'brand' }, h('img', { src: '../icon.png', alt: '' }),
+          h('div', null, h('div', { class: 'muted small' }, 'Plan Play'), h('h1', null, '관리자 로그인'))),
+        message ? h('div', { class: 'notice danger' }, message) : null,
+        h('div', { class: 'tabs' },
+          h('button', { type: 'button', class: mode === 'password' ? 'on' : null, onclick: () => { mode = 'password'; codeSentTo = null; draw(); } }, '비밀번호'),
+          h('button', { type: 'button', class: mode === 'code' ? 'on' : null, onclick: () => { mode = 'code'; draw(); } }, '이메일 코드')),
+        form,
+        h('p', { class: 'muted small' }, '앱과 같은 계정을 씁니다. 관리자로 지정된 이메일만 들어올 수 있습니다.')]);
+      (mode === 'code' && codeSentTo ? code : email).focus();
+    }
+    app.replaceChildren(h('div', { class: 'login' }, card));
+    draw();
+  }
+
+  async function signOut() {
+    await sb.auth.signOut();
+    state.me = null;
+    renderLogin();
+  }
+
+  // ---------------------------------------------------------------------
+  // Boot and routing
+  // ---------------------------------------------------------------------
+  async function boot() {
+    const { data } = await sb.auth.getSession();
+    if (!data.session) { state.me = null; renderLogin(); return; }
+    try {
+      state.me = await sb.rpc('admin_me').then(({ data: me, error }) => { if (error) throw error; return me; });
+    } catch (error) {
+      const text = errorText(error);
+      await sb.auth.signOut();
+      state.me = null;
+      renderLogin(text);
+      return;
+    }
+    route();
+  }
+
+  const NAV = [
+    ['dashboard', '대시보드'],
+    ['challenges', '챌린지'],
+    ['users', '가입자'],
+    ['purchases', '결제 내역'],
+    ['admins', '관리자'],
+    ['audit', '활동 기록'],
+  ];
+
+  function shell(section, content) {
+    const me = state.me;
+    app.replaceChildren(h('div', { class: 'shell' },
+      h('nav', { class: 'side' },
+        h('div', { class: 'brand' }, h('img', { src: '../icon.png', alt: '' }),
+          h('div', null, h('small', null, 'ADMIN'), h('strong', null, 'Plan Play'))),
+        NAV.map(([key, label]) => h('a', { href: '#/' + key, class: section === key ? 'active' : null }, label)),
+        h('div', { class: 'who' },
+          h('div', null, me.email), h('div', null, me.role === 'owner' ? '소유자' : '관리자'),
+          h('button', { class: 'btn secondary small', onclick: signOut }, '로그아웃'))),
+      h('main', { class: 'main' }, content)));
+  }
+
+  function loading(section, title) {
+    shell(section, [h('div', { class: 'page-head' }, h('h1', null, title)), h('p', { class: 'muted' }, '불러오는 중…')]);
+  }
+
+  async function route() {
+    if (!state.me) return;
+    const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
+    const [section, arg] = parts;
+    state.route = location.hash;
+    try {
+      if (section === 'challenges' && arg === 'new') await pageNewChallenge();
+      else if (section === 'challenges' && arg) await pageChallenge(decodeURIComponent(arg));
+      else if (section === 'challenges') await pageChallenges();
+      else if (section === 'users' && arg) await pageUser(decodeURIComponent(arg));
+      else if (section === 'users') await pageUsers();
+      else if (section === 'purchases') await pagePurchases();
+      else if (section === 'admins') await pageAdmins();
+      else if (section === 'audit') await pageAudit();
+      else await pageDashboard();
+    } catch (error) {
+      shell(section, [h('div', { class: 'notice danger' }, errorText(error))]);
+    }
+  }
+  window.addEventListener('hashchange', route);
+  function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+
+  // ---------------------------------------------------------------------
+  // Dashboard
+  // ---------------------------------------------------------------------
+  async function pageDashboard() {
+    loading('dashboard', '대시보드');
+    const d = await rpc('admin_dashboard');
+    const stat = (label, value, note) => h('div', { class: 'stat' }, h('small', null, label), h('strong', null, value), note ? h('span', null, note) : null);
+    const max = Math.max(1, ...d.signups_14d.map((x) => x.count));
+    shell('dashboard', [
+      h('div', { class: 'page-head' }, h('h1', null, '대시보드'),
+        h('a', { class: 'btn lime', href: '#/challenges/new' }, '+ 새 챌린지')),
+      h('div', { class: 'stats' },
+        stat('전체 가입자', fmtNum(d.users_total), '오늘 +' + fmtNum(d.users_today)),
+        stat('최근 7일 가입', fmtNum(d.users_7d)),
+        stat('최근 7일 로그인', fmtNum(d.active_7d)),
+        stat('랭킹 참여자', fmtNum(d.ranking_participants)),
+        stat('이용 정지', fmtNum(d.banned)),
+        stat('진행 중 챌린지', fmtNum(d.challenges_active), '예정 ' + fmtNum(d.challenges_scheduled)),
+        stat('7일 챌린지 시도', fmtNum(d.attempts_7d), '성공 ' + fmtNum(d.accepted_7d)),
+        stat('보유 열쇠 합계', fmtNum(d.keys_outstanding), '유료 ' + fmtNum(d.paid_keys_outstanding)),
+        stat('30일 결제', fmtNum(d.purchases_30d) + '건', '열쇠 ' + fmtNum(d.purchased_keys_30d) + ' · 환불 ' + fmtNum(d.refunds_30d))),
+      h('div', { class: 'card' }, h('h2', null, '최근 14일 가입 (KST)'),
+        h('div', { class: 'bars' }, d.signups_14d.map((x) => h('div', { class: 'bar', title: x.day + ': ' + x.count },
+          h('b', null, x.count),
+          h('i', { style: 'height:' + Math.round((x.count / max) * 100) + '%' }),
+          h('span', null, x.day.slice(5).replace('-', '/')))))),
+    ]);
+  }
+
+  // ---------------------------------------------------------------------
+  // Challenges
+  // ---------------------------------------------------------------------
+  function puzzleSummary(c) {
+    const p = c.puzzle_data || {};
+    const clues = (p.clues || []).filter((x) => x != null).length;
+    return p.size ? p.size + '×' + p.size + ' · 단서 ' + clues : '—';
+  }
+
+  async function pageChallenges() {
+    loading('challenges', '챌린지');
+    const list = await rpc('admin_list_challenges');
+    shell('challenges', [
+      h('div', { class: 'page-head' }, h('h1', null, '챌린지'),
+        h('a', { class: 'btn lime', href: '#/challenges/new' }, '+ 새 챌린지')),
+      h('div', { class: 'notice' }, '앱의 랭킹 탭에는 지금 진행 중인 챌린지만 보입니다(최대 20개). 같은 게임·난이도가 동시에 여러 개 열리면 앱에서는 이름이 같게 보이니 기간을 겹치지 않게 두세요.'),
+      h('div', { class: 'card' }, table([
+        { label: '상태', render: (c) => statusBadge(c.status) },
+        { label: '챌린지', render: (c) => [h('div', null, c.title || gameLabel(c.game_id, c.difficulty)), h('div', { class: 'mono muted' }, c.id)] },
+        { label: '게임', render: (c) => gameLabel(c.game_id, c.difficulty), class: 'nowrap' },
+        { label: '보드', render: puzzleSummary, class: 'nowrap' },
+        { label: '기간', render: (c) => [h('div', { class: 'nowrap' }, fmtDate(c.starts_at)), h('div', { class: 'nowrap muted' }, '~ ' + fmtDate(c.ends_at))] },
+        { label: '참가자', num: true, render: (c) => fmtNum(c.players) },
+        { label: '시도/성공', num: true, render: (c) => fmtNum(c.attempts) + ' / ' + fmtNum(c.accepted) },
+        { label: '최고 기록', num: true, render: (c) => fmtMs(c.best_ms) },
+      ], list, { empty: '챌린지가 없습니다.', onRow: (c) => go('#/challenges/' + encodeURIComponent(c.id)) })),
+    ]);
+  }
+
+  function boardSvg(size, clues, edges, options) {
+    const opts = options || {};
+    const cell = 40, pad = 14, W = size * cell + pad * 2;
+    const svg = s('svg', { viewBox: '0 0 ' + W + ' ' + W, class: opts.class || 'board', role: 'img', 'aria-label': size + '×' + size + ' 보드' });
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        const inside = opts.cells && opts.cells.has(Slither.cellKey(r, c));
+        svg.append(s('rect', {
+          x: pad + c * cell, y: pad + r * cell, width: cell, height: cell,
+          class: 'cell' + (inside ? ' in' : ''),
+          onclick: opts.onCell ? () => opts.onCell(r, c) : null,
+        }));
+      }
+    }
+    for (let i = 0; i <= size; i++) {
+      svg.append(s('line', { x1: pad, y1: pad + i * cell, x2: pad + size * cell, y2: pad + i * cell, class: 'grid-line' }));
+      svg.append(s('line', { x1: pad + i * cell, y1: pad, x2: pad + i * cell, y2: pad + size * cell, class: 'grid-line' }));
+    }
+    for (const key of edges || []) {
+      const [k, rs, cs] = key.split('-');
+      const r = Number(rs), c = Number(cs);
+      const x = pad + c * cell, y = pad + r * cell;
+      svg.append(k === 'h'
+        ? s('line', { x1: x, y1: y, x2: x + cell, y2: y, class: 'loop' })
+        : s('line', { x1: x, y1: y, x2: x, y2: y + cell, class: 'loop' }));
+    }
+    for (let r = 0; r <= size; r++) {
+      for (let c = 0; c <= size; c++) svg.append(s('circle', { cx: pad + c * cell, cy: pad + r * cell, r: 2.6, class: 'dot' }));
+    }
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        const shown = clues[r * size + c];
+        const ghost = opts.ghostClues ? opts.ghostClues[r * size + c] : null;
+        if (shown == null && ghost == null) continue;
+        svg.append(s('text', {
+          x: pad + c * cell + cell / 2, y: pad + r * cell + cell / 2 + 1,
+          class: 'clue' + (shown == null ? ' hidden' : ''), 'font-size': 20,
+        }, String(shown == null ? ghost : shown)));
+      }
+    }
+    return svg;
+  }
+
+  async function pageChallenge(id) {
+    loading('challenges', '챌린지');
+    const [list, scores] = await Promise.all([
+      rpc('admin_list_challenges'),
+      rpc('admin_challenge_scores', { p_id: id, p_limit: 200 }),
+    ]);
+    const c = list.find((x) => x.id === id);
+    if (!c) throw new Error('challenge_not_found');
+    const p = c.puzzle_data;
+    let showAnswer = false;
+    const boardHolder = h('div');
+    function drawBoard() {
+      boardHolder.replaceChildren(boardSvg(p.size, p.clues, showAnswer ? c.answer_data.solution_edges : []));
+    }
+    drawBoard();
+
+    const title = h('input', { class: 'input', value: c.title || '', maxlength: 60, placeholder: gameLabel(c.game_id, c.difficulty) });
+    const starts = h('input', { class: 'input', type: 'datetime-local', value: toLocalInput(c.starts_at), disabled: c.status !== 'scheduled' });
+    const ends = h('input', { class: 'input', type: 'datetime-local', value: toLocalInput(c.ends_at), disabled: c.status === 'ended' });
+
+    async function save(button, endsAt) {
+      const startDate = c.status === 'scheduled' ? fromLocalInput(starts.value) : new Date(c.starts_at);
+      const endDate = endsAt || (c.status === 'ended' ? new Date(c.ends_at) : fromLocalInput(ends.value));
+      if (!startDate || !endDate) { toast('날짜를 확인하세요.', true); return; }
+      const done = await act(button, () => rpc('admin_update_challenge', {
+        p_id: c.id, p_title: title.value.trim() || null,
+        p_starts_at: startDate.toISOString(), p_ends_at: endDate.toISOString(),
+      }).then(() => true), endsAt ? '챌린지를 종료했습니다.' : '저장했습니다.');
+      if (done) route();
+    }
+
+    const actions = h('div', { class: 'row' },
+      h('button', { class: 'btn', onclick: (e) => save(e.currentTarget) }, '저장'),
+      c.status === 'active' ? h('button', {
+        class: 'btn secondary', onclick: async (e) => {
+          const button = e.currentTarget;
+          const ok = await ask({ title: '지금 종료할까요?', message: '종료하면 더 이상 도전할 수 없고, 앱 랭킹 탭에서도 사라집니다. 기록은 남습니다.', confirm: '종료', danger: true });
+          if (ok) save(button, new Date());
+        },
+      }, '지금 종료') : null,
+      c.attempts === 0 && c.players === 0 ? h('button', {
+        class: 'btn danger', onclick: async (e) => {
+          const button = e.currentTarget;
+          const ok = await ask({ title: '챌린지를 삭제할까요?', message: c.id + ' 챌린지를 영구히 지웁니다.', confirm: '삭제', danger: true });
+          if (!ok) return;
+          const done = await act(button, () => rpc('admin_delete_challenge', { p_id: c.id }).then(() => true), '삭제했습니다.');
+          if (done) go('#/challenges');
+        },
+      }, '삭제') : null);
+
+    shell('challenges', [
+      h('div', { class: 'crumb' }, h('a', { href: '#/challenges' }, '챌린지'), ' / ', c.id),
+      h('div', { class: 'page-head' }, h('h1', null, c.title || gameLabel(c.game_id, c.difficulty)), statusBadge(c.status)),
+      h('div', { class: 'editor' },
+        h('div', { class: 'card' }, boardHolder,
+          h('label', { class: 'row small', style: 'margin-top:10px' },
+            h('input', { type: 'checkbox', onchange: (e) => { showAnswer = e.target.checked; drawBoard(); } }), '정답 고리 보기')),
+        h('div', null,
+          h('div', { class: 'card' }, h('h2', null, '정보'),
+            h('dl', { class: 'kv' },
+              h('dt', null, 'ID'), h('dd', { class: 'mono' }, c.id),
+              h('dt', null, '게임'), h('dd', null, gameLabel(c.game_id, c.difficulty)),
+              h('dt', null, '보드'), h('dd', null, puzzleSummary(c)),
+              h('dt', null, '버전'), h('dd', null, '규칙 ' + c.rules_version + ' · 퍼즐 ' + c.puzzle_version),
+              h('dt', null, '만든 시각'), h('dd', null, fmtDate(c.created_at)),
+              h('dt', null, '참가자'), h('dd', null, fmtNum(c.players) + '명 · 시도 ' + fmtNum(c.attempts) + ' · 성공 ' + fmtNum(c.accepted)))),
+          h('div', { class: 'card' }, h('h2', null, '기간과 이름'),
+            h('div', { class: 'form-grid' },
+              h('label', { class: 'field wide' }, '표시 이름 (관리자용)', title),
+              h('label', { class: 'field' }, '시작', starts),
+              h('label', { class: 'field' }, '종료', ends)),
+            h('p', { class: 'muted small' }, '보드는 만든 뒤 바꿀 수 없습니다. 시작한 챌린지는 시작 시각을, 끝난 챌린지는 종료 시각을 바꿀 수 없습니다.'),
+            actions))),
+      h('div', { class: 'card' }, h('h2', null, '기록 (' + scores.length + ')'),
+        h('p', { class: 'muted small' }, '랭킹 비공개 회원의 기록도 함께 보입니다. 앱 전체 랭킹에는 랭킹 참여·공개 프로필인 회원만 나옵니다.'),
+        table([
+          { label: '순위', num: true, render: (r) => r.rank },
+          { label: '회원', render: (r) => [h('a', { href: '#/users/' + r.user_id }, r.display_name || '—'), h('div', { class: 'muted small' }, r.email || '')] },
+          { label: '공개', render: (r) => r.leaderboard_opt_in && r.public_profile ? h('span', { class: 'badge' }, '전체 공개') : r.leaderboard_opt_in ? h('span', { class: 'badge warn' }, '친구만') : h('span', { class: 'badge ended' }, '미참여') },
+          { label: '기록', num: true, render: (r) => fmtMs(r.elapsed_ms) },
+          { label: '실수', num: true, render: (r) => r.mistakes },
+          { label: '달성', render: (r) => fmtDate(r.achieved_at), class: 'nowrap' },
+          { label: '', render: (r) => h('button', { class: 'btn ghost small', onclick: (e) => removeScore(e.currentTarget, r.user_id, c.id) }, '기록 삭제') },
+        ], scores, { empty: '아직 기록이 없습니다.' })),
+    ]);
+  }
+
+  async function removeScore(button, userId, challengeId) {
+    const values = await ask({
+      title: '랭킹 기록을 삭제할까요?', message: '이 회원의 ' + challengeId + ' 최고 기록을 지웁니다. 회원은 다시 도전할 수 있습니다.',
+      fields: [{ name: 'reason', label: '사유', placeholder: '예: 비정상 기록' }],
+      confirm: '삭제', danger: true,
+      validate: (v) => v.reason.trim().length < 2 ? '사유를 입력하세요.' : null,
+    });
+    if (!values) return;
+    const done = await act(button, () => rpc('admin_remove_score', { p_user_id: userId, p_challenge_id: challengeId, p_reason: values.reason.trim() }).then(() => true), '기록을 삭제했습니다.');
+    if (done) route();
+  }
+
+  // ----- New challenge editor -----
+  let worker = null;
+  let jobSeq = 0;
+  function runWorker(job, onProgress) {
+    if (!worker) worker = new Worker('slither-worker.js');
+    const id = ++jobSeq;
+    return new Promise((resolve, reject) => {
+      const listener = (event) => {
+        const msg = event.data;
+        if (msg.id !== id) return;
+        if (msg.progress != null) { if (onProgress) onProgress(msg.progress); return; }
+        worker.removeEventListener('message', listener);
+        if (msg.ok) resolve(msg); else reject(new Error(msg.error));
+      };
+      worker.addEventListener('message', listener);
+      worker.postMessage(Object.assign({ id }, job));
+    });
+  }
+  function resetWorker() {
+    if (worker) worker.terminate();
+    worker = null;
+  }
+
+  async function pageNewChallenge() {
+    const now = new Date();
+    now.setSeconds(0, 0);
+    const today = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate());
+    const ed = {
+      difficulty: '초급',
+      size: 5,
+      cells: new Set(),
+      clues: [], // visible clues (null = hidden)
+      mode: 'area',
+      verified: null, // { signature, unique, timedOut, ms }
+      busy: false,
+      seed: Math.floor(Math.random() * 1e9),
+    };
+
+    const idInput = h('input', { class: 'input mono', value: 'slitherlink_' + today + '_beginner' });
+    let idTouched = false;
+    idInput.addEventListener('input', () => { idTouched = true; });
+    const titleInput = h('input', { class: 'input', maxlength: 60, placeholder: '예: 12월 2주차 주간 챌린지' });
+    const diffSelect = h('select', { class: 'input' }, DIFFICULTIES.map((d) => h('option', { value: d }, d)));
+    const sizeSelect = h('select', { class: 'input' }, [4, 5, 6, 7, 8, 9, 10].map((n) => h('option', { value: n }, n + '×' + n)));
+    sizeSelect.value = '5';
+    const startsInput = h('input', { class: 'input', type: 'datetime-local', value: toLocalInput(now) });
+    const endsInput = h('input', { class: 'input', type: 'datetime-local', value: toLocalInput(new Date(now.getTime() + 7 * 86400000)) });
+    const targetInput = h('input', { class: 'input', type: 'number', min: 1, max: 100, value: DEFAULTS['초급'].clues });
+
+    const boardHolder = h('div');
+    const checks = h('ul', { class: 'checks' });
+    const progress = h('div', { class: 'muted small' });
+    const createButton = h('button', { class: 'btn lime', onclick: create }, '챌린지 만들기');
+    const modeArea = h('button', { type: 'button', onclick: () => setMode('area') }, '고리 영역');
+    const modeClue = h('button', { type: 'button', onclick: () => setMode('clue') }, '단서 공개');
+    const toolButtons = [];
+    function tool(label, handler, cls) {
+      const b = h('button', { class: 'btn ' + (cls || 'secondary') + ' small', type: 'button', onclick: handler }, label);
+      toolButtons.push(b);
+      return b;
+    }
+
+    const DIFF_SLUG = { 초급: 'beginner', 보통: 'normal', 도전: 'challenge', 고급: 'advanced' };
+    diffSelect.addEventListener('change', () => {
+      ed.difficulty = diffSelect.value;
+      const d = DEFAULTS[ed.difficulty];
+      sizeSelect.value = String(d.size);
+      targetInput.value = d.clues;
+      if (!idTouched) idInput.value = 'slitherlink_' + today + '_' + DIFF_SLUG[ed.difficulty];
+      setSize(d.size);
+    });
+    sizeSelect.addEventListener('change', () => setSize(Number(sizeSelect.value)));
+
+    function loopEdges() { return Slither.edgesFromCells(ed.size, ed.cells); }
+    function signature() { return ed.size + '|' + [...ed.cells].sort().join(';') + '|' + JSON.stringify(ed.clues); }
+
+    function setSize(n) {
+      ed.size = n;
+      ed.cells = new Set();
+      ed.clues = new Array(n * n).fill(null);
+      ed.verified = null;
+      draw();
+    }
+    function setMode(mode) { ed.mode = mode; draw(); }
+
+    function onCell(r, c) {
+      if (ed.busy) return;
+      const key = Slither.cellKey(r, c);
+      if (ed.mode === 'area') {
+        if (ed.cells.has(key)) ed.cells.delete(key); else ed.cells.add(key);
+        // Visible clues follow the new loop; hidden ones stay hidden.
+        const full = Slither.fullClues(ed.size, loopEdges());
+        ed.clues = ed.clues.map((v, i) => (v == null ? null : full[i]));
+      } else {
+        const i = r * ed.size + c;
+        const full = Slither.fullClues(ed.size, loopEdges());
+        ed.clues[i] = ed.clues[i] == null ? full[i] : null;
+      }
+      ed.verified = null;
+      draw();
+    }
+
+    function generate() {
+      const d = DEFAULTS[ed.difficulty];
+      const random = Slither.rng(ed.seed++);
+      const n = ed.size;
+      const area = Math.min(n * n - 2, Math.round(d.area * (n * n) / (d.size * d.size)) + Math.floor(random() * 6));
+      ed.cells = Slither.growShape(n, Math.max(1, area), random);
+      const full = Slither.fullClues(n, loopEdges());
+      // Beginner boards skip zeros like the app's own beginner stages.
+      ed.clues = full.map((v) => (ed.difficulty === '초급' && v === 0 ? null : v));
+      ed.verified = null;
+      draw();
+    }
+
+    function showAll() {
+      ed.clues = Slither.fullClues(ed.size, loopEdges());
+      ed.verified = null;
+      draw();
+    }
+
+    async function verify() {
+      if (!Slither.isSingleLoop(ed.size, loopEdges())) { toast('먼저 하나의 고리를 만드세요.', true); return; }
+      const sig = signature();
+      setBusy(true, '유일한 정답인지 확인하는 중…');
+      try {
+        const msg = await runWorker({ type: 'check', size: ed.size, clues: ed.clues, timeoutMs: 20000 });
+        const r = msg.result;
+        let unique = r.count === 1 && !r.timedOut;
+        if (unique) {
+          // The single solution must be the loop we drew.
+          const mine = [...loopEdges()].sort().join();
+          unique = r.solution.slice().sort().join() === mine;
+        }
+        ed.verified = { signature: sig, unique, timedOut: r.timedOut, count: r.count, ms: msg.ms };
+      } catch (error) {
+        toast('확인 중 오류: ' + error.message, true);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function reduce() {
+      if (!Slither.isSingleLoop(ed.size, loopEdges())) { toast('먼저 하나의 고리를 만드세요.', true); return; }
+      const target = Math.max(1, Number(targetInput.value) || 1);
+      setBusy(true, '단서를 줄이는 중…');
+      try {
+        const start = await runWorker({ type: 'check', size: ed.size, clues: ed.clues, timeoutMs: 20000 });
+        if (start.result.count !== 1 || start.result.timedOut) {
+          toast('지금 단서로는 정답이 하나로 정해지지 않습니다. 단서를 더 공개한 뒤 줄이세요.', true);
+          return;
+        }
+        const msg = await runWorker(
+          { type: 'reduce', size: ed.size, clues: ed.clues, target, seed: ed.seed++ },
+          (visible) => { progress.textContent = '단서를 줄이는 중… 남은 단서 ' + visible + '개'; });
+        ed.clues = msg.result.clues;
+        ed.verified = null;
+      } catch (error) {
+        toast('오류: ' + error.message, true);
+      } finally {
+        setBusy(false);
+      }
+      await verify();
+    }
+
+    function cancel() {
+      resetWorker();
+      setBusy(false);
+      toast('계산을 멈췄습니다.');
+    }
+
+    function setBusy(busy, text) {
+      ed.busy = busy;
+      progress.textContent = busy ? text || '' : '';
+      draw();
+    }
+
+    function draw() {
+      const n = ed.size;
+      const edges = loopEdges();
+      const full = Slither.fullClues(n, edges);
+      const singleLoop = Slither.isSingleLoop(n, edges);
+      boardHolder.replaceChildren(boardSvg(n, ed.clues, singleLoop || ed.cells.size ? [...edges] : [], {
+        cells: ed.cells, onCell, ghostClues: ed.mode === 'clue' && ed.cells.size ? full : null,
+      }));
+      modeArea.className = ed.mode === 'area' ? 'on' : '';
+      modeClue.className = ed.mode === 'clue' ? 'on' : '';
+
+      const visible = ed.clues.filter((v) => v != null).length;
+      const v = ed.verified && ed.verified.signature === signature() ? ed.verified : null;
+      const item = (cls, text) => h('li', { class: cls }, text);
+      checks.replaceChildren(
+        item(singleLoop ? 'ok' : 'bad', singleLoop ? '하나의 닫힌 고리 (선분 ' + edges.size + '개)' : ed.cells.size ? '고리가 끊기거나 구멍이 있습니다. 칸을 이어서 하나의 덩어리로 만드세요.' : '고리 영역을 칠하거나 자동 생성하세요.'),
+        item(visible ? 'ok' : 'bad', '공개한 단서 ' + visible + '개 / ' + n * n + '칸'),
+        !v ? item(ed.busy ? 'wait' : '', '정답 유일성: 확인 전')
+          : v.unique ? item('ok', '정답이 하나뿐입니다 (' + (v.ms / 1000).toFixed(1) + '초)')
+            : v.timedOut ? item('bad', '시간 안에 판정하지 못했습니다. 단서를 더 공개하세요.')
+              : item('bad', v.count === 0 ? '풀 수 없는 퍼즐입니다.' : '정답이 둘 이상입니다. 단서를 더 공개하세요.'));
+      for (const b of toolButtons) b.disabled = ed.busy;
+      diffSelect.disabled = ed.busy;
+      sizeSelect.disabled = ed.busy;
+      createButton.disabled = ed.busy || !(singleLoop && visible && v && v.unique);
+    }
+
+    async function create() {
+      const edges = [...loopEdges()].sort();
+      const v = ed.verified;
+      if (!v || v.signature !== signature() || !v.unique) { toast('정답 유일성 확인을 먼저 하세요.', true); return; }
+      const startsAt = fromLocalInput(startsInput.value);
+      const endsAt = fromLocalInput(endsInput.value);
+      if (!startsAt || !endsAt || endsAt <= startsAt) { toast('기간을 확인하세요.', true); return; }
+      const ok = await ask({
+        title: '챌린지를 만들까요?',
+        message: gameLabel('slitherlink', ed.difficulty) + ' · ' + ed.size + '×' + ed.size + ' · ' + fmtDate(startsAt) + ' ~ ' + fmtDate(endsAt) + '. 만든 뒤에는 보드를 바꿀 수 없습니다.',
+        confirm: '만들기',
+      });
+      if (!ok) return;
+      const done = await act(createButton, () => rpc('admin_create_challenge', {
+        p_id: idInput.value.trim(),
+        p_game_id: 'slitherlink',
+        p_difficulty: ed.difficulty,
+        p_starts_at: startsAt.toISOString(),
+        p_ends_at: endsAt.toISOString(),
+        p_puzzle_data: { size: ed.size, clues: ed.clues },
+        p_answer_data: { solution_edges: edges },
+        p_title: titleInput.value.trim() || null,
+      }).then(() => true), '챌린지를 만들었습니다.');
+      if (done) go('#/challenges/' + encodeURIComponent(idInput.value.trim()));
+    }
+
+    shell('challenges', [
+      h('div', { class: 'crumb' }, h('a', { href: '#/challenges' }, '챌린지'), ' / 새 챌린지'),
+      h('div', { class: 'page-head' }, h('h1', null, '새 챌린지 — 울타리 치기')),
+      h('div', { class: 'card' },
+        h('div', { class: 'form-grid' },
+          h('label', { class: 'field' }, '챌린지 ID', idInput),
+          h('label', { class: 'field' }, '표시 이름 (관리자용, 선택)', titleInput),
+          h('label', { class: 'field' }, '난이도', diffSelect),
+          h('label', { class: 'field' }, '보드 크기', sizeSelect),
+          h('label', { class: 'field' }, '시작 (내 시간대)', startsInput),
+          h('label', { class: 'field' }, '종료 (내 시간대)', endsInput))),
+      h('div', { class: 'editor' },
+        h('div', { class: 'card' }, boardHolder),
+        h('div', { class: 'card board-tools' },
+          h('div', { class: 'row' }, h('div', { class: 'mode' }, modeArea, modeClue)),
+          h('p', { class: 'muted small', style: 'margin:0' },
+            '고리 영역: 칸을 눌러 고리 안쪽을 칠합니다. 칠한 칸들의 테두리가 정답 고리가 됩니다. ',
+            '단서 공개: 칸을 눌러 숫자를 보이거나 숨깁니다(흐린 숫자는 숨겨진 단서).'),
+          h('div', { class: 'row' },
+            tool('자동 생성', generate, 'lime'),
+            tool('단서 모두 공개', showAll),
+            tool('비우기', () => setSize(ed.size), 'ghost')),
+          h('div', { class: 'row' },
+            h('label', { class: 'field', style: 'width:120px' }, '목표 단서 수', targetInput),
+            h('div', { style: 'align-self:flex-end' }, tool('유일하게 남기며 단서 줄이기', reduce))),
+          h('div', { class: 'row' },
+            tool('정답 유일성 확인', verify),
+            h('button', { class: 'btn ghost small', type: 'button', onclick: cancel }, '계산 멈추기')),
+          progress,
+          checks,
+          h('div', { class: 'notice warn small' }, '서버는 제출한 고리가 정답과 정확히 같은지만 봅니다. 정답이 둘 이상인 보드는 다른 정답을 낸 회원을 실패 처리하므로, 유일성이 확인된 보드만 만들 수 있습니다.'),
+          h('div', { class: 'row end' }, createButton))),
+    ]);
+    setSize(ed.size);
+    setMode('area');
+  }
+
+  // ---------------------------------------------------------------------
+  // Members
+  // ---------------------------------------------------------------------
+  const usersView = { query: '', offset: 0 };
+
+  function userState(u) {
+    return [
+      u.admin_role ? h('span', { class: 'badge owner' }, u.admin_role === 'owner' ? '소유자' : '관리자') : null,
+      u.banned_until ? h('span', { class: 'badge danger' }, '정지') : null,
+      u.email_confirmed === false ? h('span', { class: 'badge warn' }, '미인증') : null,
+    ];
+  }
+
+  async function pageUsers() {
+    loading('users', '가입자');
+    const data = await rpc('admin_list_users', { p_query: usersView.query || null, p_limit: PAGE_SIZE, p_offset: usersView.offset });
+    const search = h('input', { class: 'input', type: 'search', placeholder: '이메일, 닉네임, 회원 ID', value: usersView.query, style: 'min-width:260px' });
+    const form = h('form', { class: 'row' }, search, h('button', { class: 'btn', type: 'submit' }, '검색'));
+    form.addEventListener('submit', (e) => { e.preventDefault(); usersView.query = search.value.trim(); usersView.offset = 0; route(); });
+    const from = data.total ? usersView.offset + 1 : 0;
+    const to = usersView.offset + data.rows.length;
+    shell('users', [
+      h('div', { class: 'page-head' }, h('h1', null, '가입자'), form),
+      h('div', { class: 'card' },
+        h('div', { class: 'row', style: 'margin-bottom:8px' },
+          h('span', { class: 'muted small' }, '총 ' + fmtNum(data.total) + '명' + (data.total ? ' · ' + from + '–' + to : '')),
+          h('span', { class: 'spacer' }),
+          h('button', { class: 'btn ghost small', disabled: usersView.offset === 0, onclick: () => { usersView.offset = Math.max(0, usersView.offset - PAGE_SIZE); route(); } }, '이전'),
+          h('button', { class: 'btn ghost small', disabled: to >= data.total, onclick: () => { usersView.offset += PAGE_SIZE; route(); } }, '다음')),
+        table([
+          { label: '이메일', render: (u) => [h('div', null, u.email || '(이메일 없음)'), h('div', { class: 'row' }, userState(u))] },
+          { label: '닉네임', render: (u) => u.display_name || '—' },
+          { label: '가입', render: (u) => fmtDate(u.created_at), class: 'nowrap' },
+          { label: '최근 로그인', render: (u) => fmtDate(u.last_sign_in_at), class: 'nowrap' },
+          { label: '랭킹', render: (u) => u.leaderboard_opt_in ? (u.public_profile ? '전체 공개' : '친구만') : '—' },
+          { label: '열쇠', num: true, render: (u) => fmtNum(u.balance) + (u.paid_balance ? ' (유료 ' + fmtNum(u.paid_balance) + ')' : '') },
+          { label: '기록', num: true, render: (u) => fmtNum(u.score_count) },
+        ], data.rows, { empty: '검색 결과가 없습니다.', onRow: (u) => go('#/users/' + u.user_id) })),
+    ]);
+  }
+
+  async function pageUser(userId) {
+    loading('users', '회원');
+    const u = await rpc('admin_get_user', { p_user_id: userId });
+    const isSelf = u.user_id === state.me.user_id;
+    const protectedUser = isSelf || !!u.admin_role;
+    const reload = () => route();
+
+    async function adjustKeys(button) {
+      const values = await ask({
+        title: '열쇠 조정', message: '지급은 양수, 회수는 음수로 입력하세요. 현재 ' + fmtNum(u.balance) + '개.',
+        fields: [
+          { name: 'delta', label: '열쇠 수', type: 'number', value: '5', step: 1 },
+          { name: 'memo', label: '사유 (활동 기록에 남습니다)', placeholder: '예: 오류 보상' },
+        ],
+        confirm: '적용',
+        validate: (v) => {
+          const n = Number(v.delta);
+          if (!Number.isInteger(n) || n === 0 || Math.abs(n) > 1000) return '열쇠 수는 -1000~1000 사이 정수(0 제외)입니다.';
+          if (v.memo.trim().length < 2) return '사유를 입력하세요.';
+          return null;
+        },
+      });
+      if (!values) return;
+      const result = await act(button, () => rpc('admin_adjust_keys', { p_user_id: u.user_id, p_delta: Number(values.delta), p_memo: values.memo.trim() }));
+      if (result) { toast('열쇠 잔액: ' + fmtNum(result.balance) + '개'); reload(); }
+    }
+
+    async function editName(button) {
+      const values = await ask({
+        title: '닉네임 변경', fields: [{ name: 'name', label: '새 닉네임 (1~32자)', value: u.display_name || '' }], confirm: '변경',
+        validate: (v) => { const t = v.name.trim(); return t.length < 1 || t.length > 32 ? '1~32자로 입력하세요.' : null; },
+      });
+      if (!values) return;
+      const done = await act(button, () => rpc('admin_update_profile', { p_user_id: u.user_id, p_display_name: values.name.trim() }).then(() => true), '닉네임을 바꿨습니다.');
+      if (done) reload();
+    }
+
+    async function hideFromGlobal(button) {
+      const ok = await ask({ title: '전체 랭킹에서 숨길까요?', message: '공개 프로필을 끕니다. 친구 랭킹에는 계속 보입니다. 회원이 앱에서 다시 켤 수 있습니다.', confirm: '숨기기' });
+      if (!ok) return;
+      const done = await act(button, () => rpc('admin_update_profile', { p_user_id: u.user_id, p_public_profile: false }).then(() => true), '전체 랭킹에서 숨겼습니다.');
+      if (done) reload();
+    }
+
+    async function ban(button) {
+      const values = await ask({
+        title: '이용 정지', message: '정지하면 로그인이 풀리고 기간이 끝날 때까지 다시 로그인할 수 없습니다.',
+        fields: [
+          { name: 'days', label: '기간', type: 'select', options: [
+            { value: '1', label: '1일' }, { value: '7', label: '7일' }, { value: '30', label: '30일' },
+            { value: '365', label: '1년' }, { value: '-1', label: '영구' }] },
+          { name: 'reason', label: '사유', placeholder: '예: 부정 기록' },
+        ],
+        confirm: '정지', danger: true,
+        validate: (v) => v.reason.trim().length < 2 ? '사유를 입력하세요.' : null,
+      });
+      if (!values) return;
+      const done = await act(button, () => rpc('admin_set_ban', { p_user_id: u.user_id, p_days: Number(values.days), p_reason: values.reason.trim() }).then(() => true), '이용을 정지했습니다.');
+      if (done) reload();
+    }
+
+    async function unban(button) {
+      const ok = await ask({ title: '정지를 해제할까요?', confirm: '해제' });
+      if (!ok) return;
+      const done = await act(button, () => rpc('admin_set_ban', { p_user_id: u.user_id, p_days: 0, p_reason: null }).then(() => true), '정지를 해제했습니다.');
+      if (done) reload();
+    }
+
+    async function remove(button) {
+      const values = await ask({
+        title: '계정을 삭제할까요?',
+        message: '회원의 프로필, 랭킹 기록, 친구, 동기화 기록, 열쇠가 모두 영구히 지워지고 되돌릴 수 없습니다. 결제 영수증 기록만 법정 보관을 위해 남습니다. 확인을 위해 이메일을 그대로 입력하세요.',
+        fields: [
+          { name: 'email', label: '이메일 확인', placeholder: u.email || '' },
+          { name: 'reason', label: '사유' },
+        ],
+        confirm: '영구 삭제', danger: true,
+        validate: (v) => v.email.trim().toLowerCase() !== String(u.email || '').toLowerCase() ? '이메일이 일치하지 않습니다.' : v.reason.trim().length < 2 ? '사유를 입력하세요.' : null,
+      });
+      if (!values) return;
+      const done = await act(button, () => rpc('admin_delete_user', { p_user_id: u.user_id, p_reason: values.reason.trim() }).then(() => true), '계정을 삭제했습니다.');
+      if (done) go('#/users');
+    }
+
+    shell('users', [
+      h('div', { class: 'crumb' }, h('a', { href: '#/users' }, '가입자'), ' / ', u.email || u.user_id),
+      h('div', { class: 'page-head' }, h('h1', null, u.display_name || u.email || '회원'), userState({ ...u, email_confirmed: !!u.email_confirmed_at })),
+      u.banned_until ? h('div', { class: 'notice danger' }, fmtDate(u.banned_until) + '까지 이용 정지 상태입니다.') : null,
+      h('div', { class: 'grid two' },
+        h('div', { class: 'card' }, h('h2', null, '계정'),
+          h('dl', { class: 'kv' },
+            h('dt', null, '이메일'), h('dd', null, u.email || '—'),
+            h('dt', null, '회원 ID'), h('dd', { class: 'mono' }, u.user_id),
+            h('dt', null, '닉네임'), h('dd', null, u.display_name || '—'),
+            h('dt', null, '가입'), h('dd', null, fmtDate(u.created_at)),
+            h('dt', null, '이메일 인증'), h('dd', null, fmtDate(u.email_confirmed_at)),
+            h('dt', null, '최근 로그인'), h('dd', null, fmtDate(u.last_sign_in_at)),
+            h('dt', null, '랭킹'), h('dd', null, u.leaderboard_opt_in ? (u.public_profile ? '참여 · 전체 공개' : '참여 · 친구만') : '미참여'),
+            h('dt', null, '친구'), h('dd', null, fmtNum(u.friend_count) + '명'),
+            h('dt', null, '동기화 기록'), h('dd', null, fmtNum(u.personal_attempt_count) + '건'))),
+        h('div', { class: 'card' }, h('h2', null, '관리'),
+          h('div', { class: 'stats', style: 'grid-template-columns:1fr 1fr' },
+            h('div', { class: 'stat', style: 'background:var(--canvas)' }, h('small', null, '열쇠'), h('strong', null, fmtNum(u.balance))),
+            h('div', { class: 'stat', style: 'background:var(--canvas)' }, h('small', null, '그중 유료'), h('strong', null, fmtNum(u.paid_balance)))),
+          h('div', { class: 'row' },
+            h('button', { class: 'btn', onclick: (e) => adjustKeys(e.currentTarget) }, '열쇠 지급·회수'),
+            h('button', { class: 'btn secondary', onclick: (e) => editName(e.currentTarget) }, '닉네임 변경'),
+            u.public_profile ? h('button', { class: 'btn secondary', onclick: (e) => hideFromGlobal(e.currentTarget) }, '전체 랭킹에서 숨기기') : null),
+          h('h3', null, '제재'),
+          protectedUser ? h('p', { class: 'muted small' }, isSelf ? '내 계정은 정지·삭제할 수 없습니다.' : '관리자 계정은 정지·삭제할 수 없습니다. 먼저 관리자에서 제외하세요.')
+            : h('div', { class: 'row' },
+              u.banned_until
+                ? h('button', { class: 'btn secondary', onclick: (e) => unban(e.currentTarget) }, '정지 해제')
+                : h('button', { class: 'btn danger', onclick: (e) => ban(e.currentTarget) }, '이용 정지'),
+              h('button', { class: 'btn ghost', onclick: (e) => remove(e.currentTarget) }, '계정 삭제')))),
+      h('div', { class: 'card' }, h('h2', null, '랭킹 기록'),
+        table([
+          { label: '챌린지', render: (r) => [h('a', { href: '#/challenges/' + encodeURIComponent(r.challenge_id) }, r.title || gameLabel(r.game_id, r.difficulty)), h('div', { class: 'mono muted' }, r.challenge_id)] },
+          { label: '기록', num: true, render: (r) => fmtMs(r.elapsed_ms) },
+          { label: '실수', num: true, render: (r) => r.mistakes },
+          { label: '달성', render: (r) => fmtDate(r.achieved_at), class: 'nowrap' },
+          { label: '', render: (r) => h('button', { class: 'btn ghost small', onclick: (e) => removeScore(e.currentTarget, u.user_id, r.challenge_id) }, '기록 삭제') },
+        ], u.scores, { empty: '랭킹 기록이 없습니다.' })),
+      h('div', { class: 'grid two' },
+        h('div', { class: 'card' }, h('h2', null, '최근 챌린지 시도'),
+          table([
+            { label: '챌린지', render: (r) => h('span', { class: 'mono' }, r.challenge_id) },
+            { label: '결과', render: (r) => r.status },
+            { label: '시작', render: (r) => fmtDate(r.started_at), class: 'nowrap' },
+          ], u.attempts, { empty: '시도가 없습니다.' })),
+        h('div', { class: 'card' }, h('h2', null, '열쇠 원장 (최근 50건)'),
+          table([
+            { label: '시각', render: (r) => fmtDate(r.created_at), class: 'nowrap' },
+            { label: '내용', render: (r) => REASON_TEXT[r.reason] || r.reason },
+            { label: '변동', num: true, render: (r) => (r.delta > 0 ? '+' : '') + r.delta },
+          ], u.ledger, { empty: '서버 원장 기록이 없습니다. 게스트 지갑은 기기에만 있습니다.' }))),
+      h('div', { class: 'card' }, h('h2', null, '결제'),
+        table([
+          { label: '스토어', render: (r) => r.store === 'play' ? 'Google Play' : 'App Store' },
+          { label: '상품', render: (r) => r.product_id || '—' },
+          { label: '열쇠', num: true, render: (r) => r.keys == null ? '—' : fmtNum(r.keys) },
+          { label: '상태', render: (r) => r.status === 'refunded' ? h('span', { class: 'badge danger' }, '환불') : h('span', { class: 'badge' }, '지급') },
+          { label: '환경', render: (r) => r.environment || '—' },
+          { label: '지급', render: (r) => fmtDate(r.granted_at), class: 'nowrap' },
+          { label: '환불', render: (r) => fmtDate(r.refunded_at), class: 'nowrap' },
+        ], u.purchases, { empty: '결제 내역이 없습니다.' })),
+    ]);
+  }
+
+  // ---------------------------------------------------------------------
+  // Purchases
+  // ---------------------------------------------------------------------
+  async function pagePurchases() {
+    loading('purchases', '결제 내역');
+    const rows = await rpc('admin_list_purchases', { p_limit: 200 });
+    shell('purchases', [
+      h('div', { class: 'page-head' }, h('h1', null, '결제 내역')),
+      h('div', { class: 'card' },
+        h('p', { class: 'muted small' }, '최근 200건. 탈퇴한 회원의 영수증은 회원 없이 남습니다. sandbox·test는 실제 결제가 아닙니다.'),
+        table([
+          { label: '시각', render: (r) => fmtDate(r.at), class: 'nowrap' },
+          { label: '회원', render: (r) => r.user_id ? h('a', { href: '#/users/' + r.user_id }, r.email || r.user_id) : h('span', { class: 'muted' }, '(탈퇴/미지정)') },
+          { label: '스토어', render: (r) => r.store === 'play' ? 'Google Play' : 'App Store' },
+          { label: '상품', render: (r) => r.product_id || '—' },
+          { label: '열쇠', num: true, render: (r) => r.keys == null ? '—' : fmtNum(r.keys) },
+          { label: '상태', render: (r) => r.status === 'refunded' ? h('span', { class: 'badge danger' }, '환불') : h('span', { class: 'badge' }, '지급') },
+          { label: '환경', render: (r) => r.environment === 'production' ? '실결제' : (r.environment || '—') },
+        ], rows, { empty: '결제 내역이 없습니다.' })),
+    ]);
+  }
+
+  // ---------------------------------------------------------------------
+  // Admins
+  // ---------------------------------------------------------------------
+  async function pageAdmins() {
+    loading('admins', '관리자');
+    const admins = await rpc('admin_list_admins');
+    const isOwner = state.me.role === 'owner';
+    const email = h('input', { class: 'input', type: 'email', placeholder: 'name@example.com' });
+    const role = h('select', { class: 'input' }, h('option', { value: 'admin' }, '관리자'), h('option', { value: 'owner' }, '소유자'));
+    const addButton = h('button', { class: 'btn', type: 'submit' }, '추가');
+    const form = h('form', { class: 'row' }, email, role, addButton);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const done = await act(addButton, () => rpc('admin_set_admin', { p_email: email.value.trim(), p_role: role.value }).then(() => true), '관리자를 추가했습니다.');
+      if (done) route();
+    });
+
+    async function setRole(button, a, next) {
+      const done = await act(button, () => rpc('admin_set_admin', { p_email: a.email, p_role: next }).then(() => true), '역할을 바꿨습니다.');
+      if (done) route();
+    }
+    async function removeAdmin(button, a) {
+      const ok = await ask({ title: '관리자에서 제외할까요?', message: a.email + ' 계정은 더 이상 관리자 페이지에 들어올 수 없습니다. 회원 계정은 그대로 남습니다.', confirm: '제외', danger: true });
+      if (!ok) return;
+      const done = await act(button, () => rpc('admin_remove_admin', { p_email: a.email }).then(() => true), '제외했습니다.');
+      if (done) route();
+    }
+
+    shell('admins', [
+      h('div', { class: 'page-head' }, h('h1', null, '관리자')),
+      h('div', { class: 'card' },
+        h('p', { class: 'muted small' }, '관리자는 앱과 같은 계정으로 로그인합니다. 목록의 이메일로 가입하고 이메일 인증을 마친 계정만 들어올 수 있습니다. 소유자는 관리자를 추가·제외할 수 있습니다.'),
+        table([
+          { label: '이메일', render: (a) => a.email },
+          { label: '역할', render: (a) => h('span', { class: 'badge' + (a.role === 'owner' ? ' owner' : '') }, a.role === 'owner' ? '소유자' : '관리자') },
+          { label: '계정', render: (a) => a.account_ready ? h('a', { href: '#/users/' + a.user_id }, '연결됨') : h('span', { class: 'badge warn' }, '가입 전') },
+          { label: '최근 로그인', render: (a) => fmtDate(a.last_sign_in_at), class: 'nowrap' },
+          { label: '추가한 사람', render: (a) => a.granted_by || '—' },
+          { label: '', render: (a) => isOwner && a.email !== state.me.email ? h('div', { class: 'row' },
+            h('button', { class: 'btn ghost small', onclick: (e) => setRole(e.currentTarget, a, a.role === 'owner' ? 'admin' : 'owner') }, a.role === 'owner' ? '관리자로' : '소유자로'),
+            h('button', { class: 'btn ghost small', onclick: (e) => removeAdmin(e.currentTarget, a) }, '제외')) : null },
+        ], admins)),
+      isOwner ? h('div', { class: 'card' }, h('h2', null, '관리자 추가'), form)
+        : h('div', { class: 'notice' }, '관리자 추가·제외는 소유자만 할 수 있습니다.'),
+    ]);
+  }
+
+  // ---------------------------------------------------------------------
+  // Audit log
+  // ---------------------------------------------------------------------
+  async function pageAudit() {
+    loading('audit', '활동 기록');
+    let rows = await rpc('admin_list_audit_log', { p_limit: 100 });
+    const holder = h('div');
+    const more = h('button', { class: 'btn ghost', onclick: loadMore }, '더 보기');
+    function draw() {
+      holder.replaceChildren(table([
+        { label: '시각', render: (r) => fmtDate(r.created_at), class: 'nowrap' },
+        { label: '관리자', render: (r) => r.admin_email },
+        { label: '작업', render: (r) => ACTION_TEXT[r.action] || r.action, class: 'nowrap' },
+        { label: '대상', render: (r) => /^[0-9a-f-]{36}$/.test(r.target || '') ? h('a', { href: '#/users/' + r.target, class: 'mono' }, r.target.slice(0, 8)) : (r.target || '—') },
+        { label: '내용', render: (r) => h('span', { class: 'mono small' }, JSON.stringify(r.details)) },
+      ], rows, { empty: '아직 기록이 없습니다.' }));
+      more.hidden = rows.length === 0 || rows.length % 100 !== 0;
+    }
+    async function loadMore() {
+      const last = rows[rows.length - 1];
+      const next = await act(more, () => rpc('admin_list_audit_log', { p_limit: 100, p_before_id: last.id }));
+      if (next) { rows = rows.concat(next); draw(); }
+    }
+    shell('audit', [
+      h('div', { class: 'page-head' }, h('h1', null, '활동 기록')),
+      h('div', { class: 'card' }, h('p', { class: 'muted small' }, '관리자 페이지에서 한 모든 변경이 남습니다. 기록은 지울 수 없습니다.'), holder, h('div', { class: 'row end' }, more)),
+    ]);
+    draw();
+  }
+
+  // ---------------------------------------------------------------------
+  sb.auth.onAuthStateChange((event) => {
+    if (event === 'SIGNED_OUT') { state.me = null; renderLogin(); }
+  });
+  boot();
+})();
