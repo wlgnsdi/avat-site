@@ -655,7 +655,7 @@
   let worker = null;
   let jobSeq = 0;
   function runWorker(job, onProgress) {
-    if (!worker) worker = new Worker('slither-worker.js?v=20261210a');
+    if (!worker) worker = new Worker('slither-worker.js?v=20261210b');
     const id = ++jobSeq;
     return new Promise((resolve, reject) => {
       const listener = (event) => {
@@ -938,7 +938,8 @@
   async function pageChooseGame() {
     loading('challenges', '새 챌린지');
     let supported = [];
-    try { supported = await rpc('admin_ranked_games') || []; } catch (_) { supported = ['slitherlink']; }
+    let supportError = null;
+    try { supported = await rpc('admin_ranked_games') || []; } catch (error) { supported = ['slitherlink']; supportError = error; }
     const gen = GEN();
     const generated = gen ? Array.from(gen.games) : [];
     const ids = ['slitherlink', ...Object.keys(GAME_TITLES).filter((g) => g !== 'slitherlink')];
@@ -954,6 +955,8 @@
     shell('challenges', [
       h('div', { class: 'crumb' }, h('a', { href: '#/challenges' }, '챌린지'), ' / 새 챌린지'),
       h('div', { class: 'page-head' }, h('h1', null, '새 챌린지 — 게임 고르기')),
+      supportError ? h('div', { class: 'notice danger' },
+        '서버에서 지원 게임 목록을 받지 못해 울타리 치기만 켰습니다: ' + errorText(supportError)) : null,
       h('div', { class: 'notice' }, '앱 새 버전(여러 게임 챌린지 지원)부터 울타리 치기 외 게임의 챌린지가 랭킹 탭에 보입니다. 예전 버전 앱에는 울타리 치기 챌린지만 보입니다.'),
       h('div', { class: 'game-grid' }, ids.map(card)),
     ]);
