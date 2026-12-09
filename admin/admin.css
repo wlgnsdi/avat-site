@@ -181,3 +181,10 @@ dialog form { display: grid; gap: 12px; }
 #toasts { position: fixed; right: 20px; bottom: 20px; display: grid; gap: 8px; z-index: 50; }
 .toast { background: var(--ink); color: #fff; padding: 12px 16px; border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.2); max-width: 360px; font-size: 14px; }
 .toast.error { background: var(--danger); }
+
+/* Game picker for a new challenge */
+.game-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+.game-pick { display: flex; flex-direction: column; gap: 4px; padding: 16px; border-radius: 14px; background: #fff; border: 1px solid #e3e6df; color: var(--ink); text-decoration: none; }
+a.game-pick:hover { border-color: var(--green); box-shadow: 0 0 0 2px var(--tint); }
+.game-pick.off { opacity: .5; }
+.board.preview { aspect-ratio: auto; height: auto; }

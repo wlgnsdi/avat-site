@@ -15,7 +15,20 @@
   });
 
   const DIFFICULTIES = ['초급', '보통', '도전', '고급'];
-  const GAME_TITLES = { slitherlink: '울타리 치기' };
+  const GAME_TITLES = {
+    slitherlink: '울타리 치기',
+    attribute_set: '속성 세트',
+    rectangle_count: '네모 세기',
+    symmetry_puzzle: '대칭 퍼즐',
+    target_sum_rectangles: '목표 합 네모',
+    color_link: '컬러 링크',
+    knight_tour: '기사의 여행',
+    hexagon_sum: '헥사곤',
+    balance_scale: '양팔 저울',
+  };
+  // Games whose boards come from the compiled app generator (challenge-gen.js).
+  // Slitherlink keeps its own hand editor.
+  const GEN = () => window.ChallengeGen || null;
   const DEFAULTS = {
     초급: { size: 5, area: 5, clues: 12 },
     보통: { size: 7, area: 10, clues: 26 },
@@ -39,7 +52,8 @@
     score_not_found: '기록을 찾을 수 없습니다.',
     invalid_challenge_id: 'ID는 영문 소문자·숫자·_·-로 3~64자여야 합니다.',
     challenge_id_taken: '이미 있는 챌린지 ID입니다.',
-    unsupported_game: '아직 울타리 치기만 챌린지로 만들 수 있습니다.',
+    unsupported_game: '서버가 아직 이 게임의 채점을 지원하지 않습니다. DB 마이그레이션을 확인하세요.',
+    answer_not_accepted: '정답 데이터가 이 판의 정답으로 채점되지 않습니다. 생성기를 확인하세요.',
     invalid_difficulty: '난이도가 올바르지 않습니다.',
     invalid_window: '기간이 올바르지 않습니다. 종료가 시작보다 뒤이고 지금보다 뒤여야 합니다.',
     invalid_title: '표시 이름은 60자 이하여야 합니다.',
@@ -410,7 +424,9 @@
     const [section, arg] = parts;
     state.route = location.hash;
     try {
-      if (section === 'challenges' && arg === 'new') await pageNewChallenge();
+      if (section === 'challenges' && arg === 'new' && parts[2] === 'slitherlink') await pageNewChallenge();
+      else if (section === 'challenges' && arg === 'new' && parts[2]) await pageNewGeneratedChallenge(decodeURIComponent(parts[2]));
+      else if (section === 'challenges' && arg === 'new') await pageChooseGame();
       else if (section === 'challenges' && arg) await pageChallenge(decodeURIComponent(arg));
       else if (section === 'challenges') await pageChallenges();
       else if (section === 'users' && arg) await pageUser(decodeURIComponent(arg));
@@ -460,6 +476,10 @@
   // ---------------------------------------------------------------------
   function puzzleSummary(c) {
     const p = c.puzzle_data || {};
+    if (c.game_id !== 'slitherlink') {
+      const gen = GEN();
+      return (gen && gen.summary(c.game_id, JSON.stringify(p))) || '—';
+    }
     const clues = (p.clues || []).filter((x) => x != null).length;
     return p.size ? p.size + '×' + p.size + ' · 단서 ' + clues : '—';
   }
@@ -539,7 +559,11 @@
     let showAnswer = false;
     const boardHolder = h('div');
     function drawBoard() {
-      boardHolder.replaceChildren(boardSvg(p.size, p.clues, showAnswer ? c.answer_data.solution_edges : []));
+      if (c.game_id === 'slitherlink') {
+        boardHolder.replaceChildren(boardSvg(p.size, p.clues, showAnswer ? c.answer_data.solution_edges : []));
+      } else {
+        boardHolder.replaceChildren(genPreview(c.game_id, p, showAnswer ? c.answer_data : null));
+      }
     }
     drawBoard();
 
@@ -583,7 +607,8 @@
       h('div', { class: 'editor' },
         h('div', { class: 'card' }, boardHolder,
           h('label', { class: 'row small', style: 'margin-top:10px' },
-            h('input', { type: 'checkbox', onchange: (e) => { showAnswer = e.target.checked; drawBoard(); } }), '정답 고리 보기')),
+            h('input', { type: 'checkbox', onchange: (e) => { showAnswer = e.target.checked; drawBoard(); } }),
+            c.game_id === 'slitherlink' ? '정답 고리 보기' : '정답 보기')),
         h('div', null,
           h('div', { class: 'card' }, h('h2', null, '정보'),
             h('dl', { class: 'kv' },
@@ -630,7 +655,7 @@
   let worker = null;
   let jobSeq = 0;
   function runWorker(job, onProgress) {
-    if (!worker) worker = new Worker('slither-worker.js?v=20261209b');
+    if (!worker) worker = new Worker('slither-worker.js?v=20261210a');
     const id = ++jobSeq;
     return new Promise((resolve, reject) => {
       const listener = (event) => {
@@ -688,7 +713,6 @@
       return b;
     }
 
-    const DIFF_SLUG = { 초급: 'beginner', 보통: 'normal', 도전: 'challenge', 고급: 'advanced' };
     diffSelect.addEventListener('change', () => {
       ed.difficulty = diffSelect.value;
       const d = DEFAULTS[ed.difficulty];
@@ -857,7 +881,7 @@
     }
 
     shell('challenges', [
-      h('div', { class: 'crumb' }, h('a', { href: '#/challenges' }, '챌린지'), ' / 새 챌린지'),
+      h('div', { class: 'crumb' }, h('a', { href: '#/challenges' }, '챌린지'), ' / ', h('a', { href: '#/challenges/new' }, '새 챌린지'), ' / 울타리 치기'),
       h('div', { class: 'page-head' }, h('h1', null, '새 챌린지 — 울타리 치기')),
       h('div', { class: 'card' },
         h('div', { class: 'form-grid' },
@@ -891,6 +915,175 @@
     ]);
     setSize(ed.size);
     setMode('area');
+  }
+
+
+  // ----- Game picker and generated boards (every game but slitherlink) -----
+  const DIFF_SLUG = { 초급: 'beginner', 보통: 'normal', 도전: 'challenge', 고급: 'advanced' };
+
+  function svgImage(svgText, label) {
+    if (!svgText) return h('div', { class: 'notice warn' }, '미리보기를 그리지 못했습니다.');
+    return h('img', {
+      class: 'board preview', alt: label || '보드 미리보기',
+      src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText),
+    });
+  }
+
+  function genPreview(game, puzzle, answer) {
+    const gen = GEN();
+    if (!gen) return h('div', { class: 'notice warn' }, '생성기(challenge-gen.js)를 불러오지 못했습니다.');
+    return svgImage(gen.preview(game, JSON.stringify(puzzle), answer ? JSON.stringify(answer) : null), GAME_TITLES[game]);
+  }
+
+  async function pageChooseGame() {
+    loading('challenges', '새 챌린지');
+    let supported = [];
+    try { supported = await rpc('admin_ranked_games') || []; } catch (_) { supported = ['slitherlink']; }
+    const gen = GEN();
+    const generated = gen ? Array.from(gen.games) : [];
+    const ids = ['slitherlink', ...Object.keys(GAME_TITLES).filter((g) => g !== 'slitherlink')];
+    const card = (id) => {
+      const serverOk = supported.includes(id);
+      const clientOk = id === 'slitherlink' || generated.includes(id);
+      const ok = serverOk && clientOk;
+      const note = ok ? (id === 'slitherlink' ? '직접 편집·유일해 검사' : '자동 생성')
+        : !serverOk ? '서버 채점 미지원' : '생성기 없음';
+      return h(ok ? 'a' : 'div', { class: 'game-pick' + (ok ? '' : ' off'), href: ok ? '#/challenges/new/' + id : null },
+        h('strong', null, GAME_TITLES[id] || id), h('span', { class: 'muted small' }, note));
+    };
+    shell('challenges', [
+      h('div', { class: 'crumb' }, h('a', { href: '#/challenges' }, '챌린지'), ' / 새 챌린지'),
+      h('div', { class: 'page-head' }, h('h1', null, '새 챌린지 — 게임 고르기')),
+      h('div', { class: 'notice' }, '앱 새 버전(여러 게임 챌린지 지원)부터 울타리 치기 외 게임의 챌린지가 랭킹 탭에 보입니다. 예전 버전 앱에는 울타리 치기 챌린지만 보입니다.'),
+      h('div', { class: 'game-grid' }, ids.map(card)),
+    ]);
+  }
+
+  async function pageNewGeneratedChallenge(game) {
+    const gen = GEN();
+    if (!GAME_TITLES[game] || game === 'slitherlink') throw new Error('unsupported_game');
+    if (!gen || !Array.from(gen.games).includes(game)) {
+      shell('challenges', [h('div', { class: 'notice danger' }, '생성기(challenge-gen.js)를 불러오지 못했습니다. 새로고침해 보세요.')]);
+      return;
+    }
+    const title = GAME_TITLES[game];
+    const now = new Date();
+    now.setSeconds(0, 0);
+    const today = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate());
+    const randomSeed = () => 1 + Math.floor(Math.random() * 2147483000);
+    const ed = { difficulty: '초급', seed: randomSeed(), draft: null, showAnswer: true };
+
+    const idInput = h('input', { class: 'input mono', value: game + '_' + today + '_beginner' });
+    let idTouched = false;
+    idInput.addEventListener('input', () => { idTouched = true; });
+    const titleInput = h('input', { class: 'input', maxlength: 60, placeholder: '예: 12월 2주차 주간 챌린지' });
+    const diffSelect = h('select', { class: 'input' }, DIFFICULTIES.map((d) => h('option', { value: d }, d)));
+    const seedInput = h('input', { class: 'input mono', type: 'number', min: 1, max: 2147483647, value: ed.seed });
+    const startsInput = h('input', { class: 'input', type: 'datetime-local', value: toLocalInput(now) });
+    const endsInput = h('input', { class: 'input', type: 'datetime-local', value: toLocalInput(new Date(now.getTime() + 7 * 86400000)) });
+    const boardHolder = h('div');
+    const info = h('ul', { class: 'checks' });
+    const answerToggle = h('input', { type: 'checkbox', checked: true, onchange: (e) => { ed.showAnswer = e.target.checked; drawPreview(); } });
+    const createButton = h('button', { class: 'btn lime', onclick: create }, '챌린지 만들기');
+    const generateButton = h('button', { class: 'btn secondary small', type: 'button', onclick: () => generate() }, '이 시드로 생성');
+    const rerollButton = h('button', { class: 'btn lime small', type: 'button', onclick: () => { seedInput.value = randomSeed(); generate(); } }, '다른 판');
+
+    diffSelect.addEventListener('change', () => {
+      ed.difficulty = diffSelect.value;
+      if (!idTouched) idInput.value = game + '_' + today + '_' + DIFF_SLUG[ed.difficulty];
+      generate();
+    });
+
+    function drawPreview() {
+      const d = ed.draft;
+      if (!d) { boardHolder.replaceChildren(h('p', { class: 'muted' }, '판을 생성하세요.')); return; }
+      boardHolder.replaceChildren(ed.showAnswer && d.svg ? svgImage(d.svg, title) : genPreview(game, d.puzzle, ed.showAnswer ? d.answer : null));
+    }
+
+    function draw() {
+      drawPreview();
+      const d = ed.draft;
+      const item = (cls, text) => h('li', { class: cls }, text);
+      info.replaceChildren();
+      append(info, [
+        d ? item('ok', d.summary || '생성 완료') : item('', '아직 생성 전'),
+        d ? item('', '시드 ' + d.seed + ' · ' + ed.difficulty) : null,
+        item('', '만들 때 서버가 판 형식과 정답이 맞는지 다시 검사합니다.'),
+      ]);
+      createButton.disabled = !d;
+    }
+
+    function generate() {
+      const seed = Math.trunc(Number(seedInput.value));
+      if (!(seed >= 1 && seed <= 2147483647)) { toast('시드는 1 이상의 정수여야 합니다.', true); return; }
+      generateButton.disabled = rerollButton.disabled = true;
+      ed.draft = null;
+      boardHolder.replaceChildren(h('p', { class: 'muted' }, '생성 중…'));
+      // Let the page paint "생성 중" before the (synchronous) generator runs.
+      setTimeout(() => {
+        try {
+          const result = JSON.parse(gen.generate(game, ed.difficulty, seed));
+          if (result.error) throw new Error(result.error);
+          ed.draft = Object.assign(result, { seed });
+        } catch (error) {
+          toast('생성 실패: ' + (error.message || error), true);
+        } finally {
+          generateButton.disabled = rerollButton.disabled = false;
+          draw();
+        }
+      }, 30);
+    }
+
+    async function create() {
+      const d = ed.draft;
+      if (!d) return;
+      const startsAt = fromLocalInput(startsInput.value);
+      const endsAt = fromLocalInput(endsInput.value);
+      if (!startsAt || !endsAt || endsAt <= startsAt) { toast('기간을 확인하세요.', true); return; }
+      const ok = await ask({
+        title: '챌린지를 만들까요?',
+        message: gameLabel(game, ed.difficulty) + ' · ' + (d.summary || '') + ' · ' + fmtDate(startsAt) + ' ~ ' + fmtDate(endsAt) + '. 만든 뒤에는 보드를 바꿀 수 없습니다.',
+        confirm: '만들기',
+      });
+      if (!ok) return;
+      const id = idInput.value.trim();
+      const done = await act(createButton, () => rpc('admin_create_challenge', {
+        p_id: id,
+        p_game_id: game,
+        p_difficulty: ed.difficulty,
+        p_starts_at: startsAt.toISOString(),
+        p_ends_at: endsAt.toISOString(),
+        p_puzzle_data: d.puzzle,
+        p_answer_data: d.answer,
+        p_title: titleInput.value.trim() || null,
+      }).then(() => true), '챌린지를 만들었습니다.');
+      if (done) go('#/challenges/' + encodeURIComponent(id));
+    }
+
+    shell('challenges', [
+      h('div', { class: 'crumb' }, h('a', { href: '#/challenges' }, '챌린지'), ' / ', h('a', { href: '#/challenges/new' }, '새 챌린지'), ' / ' + title),
+      h('div', { class: 'page-head' }, h('h1', null, '새 챌린지 — ' + title)),
+      h('div', { class: 'card' },
+        h('div', { class: 'form-grid' },
+          h('label', { class: 'field' }, '챌린지 ID', idInput),
+          h('label', { class: 'field' }, '표시 이름 (선택)', titleInput),
+          h('label', { class: 'field' }, '난이도', diffSelect),
+          h('label', { class: 'field' }, '시드', seedInput),
+          h('label', { class: 'field' }, '시작 (내 시간대)', startsInput),
+          h('label', { class: 'field' }, '종료 (내 시간대)', endsInput))),
+      h('div', { class: 'editor' },
+        h('div', { class: 'card' }, boardHolder,
+          h('label', { class: 'row small', style: 'margin-top:10px' }, answerToggle, '정답 보기')),
+        h('div', { class: 'card board-tools' },
+          h('p', { class: 'muted small', style: 'margin:0' },
+            '앱과 같은 생성 규칙으로 판을 만듭니다. 같은 게임·난이도·시드는 항상 같은 판이 나옵니다. ',
+            '마음에 들 때까지 "다른 판"을 누르세요.'),
+          h('div', { class: 'row' }, rerollButton, generateButton),
+          info,
+          h('div', { class: 'row end' }, createButton))),
+    ]);
+    draw();
+    generate();
   }
 
   // ---------------------------------------------------------------------
