@@ -630,7 +630,7 @@
   let worker = null;
   let jobSeq = 0;
   function runWorker(job, onProgress) {
-    if (!worker) worker = new Worker('slither-worker.js');
+    if (!worker) worker = new Worker('slither-worker.js?v=20261209b');
     const id = ++jobSeq;
     return new Promise((resolve, reject) => {
       const listener = (event) => {
