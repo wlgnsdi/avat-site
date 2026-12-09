@@ -41,6 +41,11 @@ a { color: var(--green); }
 .login .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
 .login .brand img { width: 40px; height: 40px; border-radius: 12px; }
 
+.btn.google { width: 100%; justify-content: center; background: #fff; color: var(--ink); border: 1px solid var(--line); padding: 11px 16px; }
+.btn.google:hover { filter: none; background: #f7f8f4; }
+.divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin: 16px 0 12px; }
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+
 /* ---------- Shell ---------- */
 .shell { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
 .side {

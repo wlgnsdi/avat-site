@@ -8,7 +8,10 @@
   const PAGE_SIZE = 50;
 
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
-    auth: { persistSession: true, autoRefreshToken: true, storageKey: 'planplay-admin-auth' },
+    auth: {
+      persistSession: true, autoRefreshToken: true, detectSessionInUrl: true,
+      flowType: 'pkce', storageKey: 'planplay-admin-auth',
+    },
   });
 
   const DIFFICULTIES = ['초급', '보통', '도전', '고급'];
@@ -251,6 +254,35 @@
   // ---------------------------------------------------------------------
   // Sign-in
   // ---------------------------------------------------------------------
+  // Google sign-in returns to this page with ?code=..., which the client
+  // exchanges for a session on load (PKCE).
+  function googleButton() {
+    return h('button', {
+      type: 'button', class: 'btn google',
+      onclick: async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        const { error } = await sb.auth.signInWithOAuth({
+          provider: 'google',
+          options: {
+            redirectTo: location.origin + location.pathname,
+            queryParams: { prompt: 'select_account' },
+          },
+        });
+        if (error) { toast(errorText(error), true); button.disabled = false; }
+      },
+    }, googleMark(), 'Google로 로그인');
+  }
+  function googleMark() {
+    const svg = s('svg', { viewBox: '0 0 18 18', width: 18, height: 18, 'aria-hidden': 'true' });
+    [['#4285F4', 'M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z'],
+     ['#34A853', 'M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z'],
+     ['#FBBC05', 'M3.97 10.72A5.4 5.4 0 0 1 3.68 9c0-.6.1-1.18.29-1.72V4.95H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.05l3.01-2.33z'],
+     ['#EA4335', 'M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z'],
+    ].forEach(([fill, d]) => svg.append(s('path', { fill, d })));
+    return svg;
+  }
+
   function renderLogin(message) {
     let mode = 'password';
     let codeSentTo = null;
@@ -295,11 +327,13 @@
         h('div', { class: 'brand' }, h('img', { src: '../icon.png', alt: '' }),
           h('div', null, h('div', { class: 'muted small' }, 'Plan Play'), h('h1', null, '관리자 로그인'))),
         message ? h('div', { class: 'notice danger' }, message) : null,
+        googleButton(),
+        h('div', { class: 'divider' }, '또는 이메일로'),
         h('div', { class: 'tabs' },
           h('button', { type: 'button', class: mode === 'password' ? 'on' : null, onclick: () => { mode = 'password'; codeSentTo = null; draw(); } }, '비밀번호'),
           h('button', { type: 'button', class: mode === 'code' ? 'on' : null, onclick: () => { mode = 'code'; draw(); } }, '이메일 코드')),
         form,
-        h('p', { class: 'muted small' }, '앱과 같은 계정을 씁니다. 관리자로 지정된 이메일만 들어올 수 있습니다.')]);
+        h('p', { class: 'muted small' }, '관리자로 지정된 이메일의 Google 계정 또는 앱 계정으로 로그인합니다. 다른 계정은 들어올 수 없습니다.')]);
       (mode === 'code' && codeSentTo ? code : email).focus();
     }
     app.replaceChildren(h('div', { class: 'login' }, card));
@@ -315,8 +349,22 @@
   // ---------------------------------------------------------------------
   // Boot and routing
   // ---------------------------------------------------------------------
+  // Error or leftover code from the Google redirect, read once on load.
+  const returnError = (() => {
+    const params = new URLSearchParams(location.search + '&' + location.hash.replace(/^#/, ''));
+    return params.get('error_description') || params.get('error') || null;
+  })();
+  let returnErrorShown = false;
+
   async function boot() {
     const { data } = await sb.auth.getSession();
+    if (location.search) history.replaceState(null, '', location.pathname + (location.hash.startsWith('#/') ? location.hash : ''));
+    if (!data.session && returnError && !returnErrorShown) {
+      returnErrorShown = true;
+      state.me = null;
+      renderLogin('Google 로그인에 실패했습니다: ' + returnError);
+      return;
+    }
     if (!data.session) { state.me = null; renderLogin(); return; }
     try {
       state.me = await sb.rpc('admin_me').then(({ data: me, error }) => { if (error) throw error; return me; });
