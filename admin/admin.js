@@ -210,6 +210,7 @@
   const ACTION_TEXT = {
     'keys.adjust': '열쇠 조정', 'user.profile': '프로필 수정', 'user.ban': '이용 정지',
     'user.unban': '정지 해제', 'user.delete': '계정 삭제', 'score.remove': '랭킹 기록 삭제',
+    'nickname.reset': '닉네임 초기화', 'nickname.dismiss': '닉네임 신고 닫기',
     'challenge.create': '챌린지 생성', 'challenge.update': '챌린지 수정', 'challenge.delete': '챌린지 삭제',
     'admin.set': '관리자 지정', 'admin.remove': '관리자 제외',
     'app_release.update': '앱 버전 수정',
@@ -401,6 +402,7 @@
     ['dashboard', '대시보드'],
     ['challenges', '챌린지'],
     ['users', '가입자'],
+    ['reports', '닉네임 신고'],
     ['purchases', '결제 내역'],
     ['releases', '앱 버전'],
     ['admins', '관리자'],
@@ -441,6 +443,7 @@
       else if (section === 'releases') await pageReleases();
       else if (section === 'admins') await pageAdmins();
       else if (section === 'audit') await pageAudit();
+      else if (section === 'reports') await pageReports();
       else await pageDashboard();
     } catch (error) {
       shell(section, [h('div', { class: 'notice danger' }, errorText(error))]);
@@ -1283,6 +1286,47 @@
           { label: '지급', render: (r) => fmtDate(r.granted_at), class: 'nowrap' },
           { label: '환불', render: (r) => fmtDate(r.refunded_at), class: 'nowrap' },
         ], u.purchases, { empty: '결제 내역이 없습니다.' })),
+    ]);
+  }
+
+  // ---------------------------------------------------------------------
+  // Nickname reports (public.nickname_reports)
+  // ---------------------------------------------------------------------
+  const REPORT_REASONS = { offensive: '욕설·혐오', impersonation: '사칭', spam: '광고·도배', other: '기타' };
+
+  async function pageReports() {
+    loading('reports', '닉네임 신고');
+    const rows = await rpc('admin_list_nickname_reports', { p_limit: 200 }) || [];
+
+    async function resolve(button, r, action) {
+      const reset = action === 'reset';
+      const values = await ask({
+        title: reset ? `'${r.current_name}' 닉네임을 초기화할까요?` : '문제 없음으로 처리할까요?',
+        message: reset ? '무작위 닉네임으로 바꾸고 이 회원의 열린 신고를 모두 닫습니다.' : '닉네임은 그대로 두고 이 회원의 열린 신고를 닫습니다.',
+        fields: [{ name: 'reason', label: '메모 (선택)', placeholder: '활동 기록에 남습니다.' }],
+        confirm: reset ? '초기화' : '닫기', danger: reset,
+      });
+      if (!values) return;
+      const done = await act(button, () => rpc('admin_resolve_nickname_reports', {
+        p_user_id: r.user_id, p_action: action, p_reason: values.reason.trim() || null,
+      }).then(() => true), reset ? '닉네임을 초기화했습니다.' : '신고를 닫았습니다.');
+      if (done) pageReports();
+    }
+
+    shell('reports', [
+      h('div', { class: 'page-head' }, h('h1', null, '닉네임 신고')),
+      h('div', { class: 'card' },
+        h('p', { class: 'muted small' }, '처리하지 않은 신고를 회원별로 모았습니다. 서로 다른 3명이 같은 닉네임을 신고하면 자동으로 무작위 닉네임으로 바뀌고 여기서 빠집니다. 정지·삭제는 회원 화면에서 합니다.'),
+        table([
+          { label: '현재 닉네임', render: (r) => h('a', { href: '#/users/' + r.user_id }, r.current_name || '(탈퇴)') },
+          { label: '신고된 닉네임', render: (r) => (r.reported_names || []).join(', ') },
+          { label: '사유', render: (r) => (r.reasons || []).map((x) => REPORT_REASONS[x] || x).join(', ') },
+          { label: '건수', num: true, render: (r) => fmtNum(r.report_count) },
+          { label: '최근 신고', render: (r) => fmtDate(r.last_reported_at), class: 'nowrap' },
+          { label: '', render: (r) => h('div', { class: 'row' },
+            h('button', { class: 'btn danger small', onclick: (e) => resolve(e.currentTarget, r, 'reset') }, '닉네임 초기화'),
+            h('button', { class: 'btn secondary small', onclick: (e) => resolve(e.currentTarget, r, 'dismiss') }, '문제 없음')) },
+        ], rows, { empty: '처리할 신고가 없습니다.' })),
     ]);
   }
 
