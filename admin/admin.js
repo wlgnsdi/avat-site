@@ -69,6 +69,10 @@
     challenge_already_started: '이미 시작한 챌린지는 시작 시각을 바꿀 수 없습니다.',
     challenge_already_ended: '이미 끝난 챌린지는 종료 시각을 바꿀 수 없습니다.',
     challenge_has_plays: '플레이 기록이 있는 챌린지는 삭제할 수 없습니다. 대신 종료하세요.',
+    invalid_reward_rules: '보상은 순위 1~100, 열쇠 1~1000개, 최대 20줄까지 정할 수 있습니다.',
+    reward_ranks_overlap: '보상 순위 구간이 서로 겹칩니다.',
+    rewards_already_settled: '이미 보상을 지급한 챌린지입니다.',
+    challenge_not_ended: '챌린지가 끝난 뒤에 지급할 수 있습니다.',
     invalid_email: '이메일 형식이 올바르지 않습니다.',
     invalid_role: '역할이 올바르지 않습니다.',
     admin_not_found: '관리자 목록에 없는 이메일입니다.',
@@ -180,10 +184,11 @@
   }
   function fmtMs(ms) {
     if (ms == null) return '—';
-    const total = ms / 1000;
-    const m = Math.floor(total / 60);
-    const sec = (total - m * 60).toFixed(1).padStart(4, '0');
-    return m + ':' + sec;
+    // Hundredths are cut, not rounded, like the app's ranking.
+    const cs = Math.floor(ms / 10);
+    const m = Math.floor(cs / 6000);
+    const sec = Math.floor((cs % 6000) / 100);
+    return m + ':' + String(sec).padStart(2, '0') + '.' + String(cs % 100).padStart(2, '0');
   }
   function fmtNum(n) { return Number(n || 0).toLocaleString('ko-KR'); }
   function pad(n) { return String(n).padStart(2, '0'); }
@@ -206,12 +211,14 @@
   const REASON_TEXT = {
     welcome: '가입 보상', daily: '일일 보상', ad: '광고 보상', guest_import: '게스트 이전',
     purchase: '구매', spend: '사용', refund: '환불', admin: '관리자 조정',
+    challenge_reward: '챌린지 보상',
   };
   const ACTION_TEXT = {
     'keys.adjust': '열쇠 조정', 'user.profile': '프로필 수정', 'user.ban': '이용 정지',
     'user.unban': '정지 해제', 'user.delete': '계정 삭제', 'score.remove': '랭킹 기록 삭제',
     'nickname.reset': '닉네임 초기화', 'nickname.dismiss': '닉네임 신고 닫기',
     'challenge.create': '챌린지 생성', 'challenge.update': '챌린지 수정', 'challenge.delete': '챌린지 삭제',
+    'challenge.rewards': '챌린지 보상 설정', 'challenge.settle': '챌린지 보상 지급', 'rewards.defaults': '기본 보상 설정',
     'admin.set': '관리자 지정', 'admin.remove': '관리자 제외',
     'app_release.update': '앱 버전 수정',
   };
@@ -494,9 +501,70 @@
     return p.size ? p.size + '×' + p.size + ' · 단서 ' + clues : '—';
   }
 
+  // ----- Key rewards -----
+  function rankRange(r) {
+    return r.rank_from === r.rank_to ? r.rank_from + '위' : r.rank_from + '~' + r.rank_to + '위';
+  }
+  function rewardSummary(rules) {
+    if (!rules || !rules.length) return '없음';
+    return rules.map((r) => rankRange(r) + ' ' + fmtNum(r.keys) + '개').join(', ');
+  }
+
+  // Editable list of rank ranges and keys. getRules() returns the rules or
+  // throws an Error with a message for the admin.
+  function rewardEditor(initial) {
+    const rowsHolder = h('div', { class: 'reward-rows' });
+    const numberInput = (value, max) => h('input', { class: 'input', type: 'number', min: 1, max, step: 1, value: value == null ? '' : value });
+    function addRow(rule) {
+      const from = numberInput(rule ? rule.rank_from : '', 100);
+      const to = numberInput(rule ? rule.rank_to : '', 100);
+      const keys = numberInput(rule ? rule.keys : '', 1000);
+      // Typing a start rank fills an empty end rank with the same rank.
+      from.addEventListener('change', () => { if (!to.value) to.value = from.value; });
+      const row = h('div', { class: 'reward-row' },
+        from, h('span', { class: 'muted' }, '~'), to, h('span', { class: 'muted' }, '위'),
+        keys, h('span', { class: 'muted' }, '개'),
+        h('button', { type: 'button', class: 'btn ghost small', onclick: () => row.remove() }, '삭제'));
+      row.read = () => ({ rank_from: Number(from.value), rank_to: Number(to.value || from.value), keys: Number(keys.value) });
+      rowsHolder.append(row);
+    }
+    (initial && initial.length ? initial : []).forEach(addRow);
+    const element = h('div', null, rowsHolder,
+      h('button', { type: 'button', class: 'btn ghost small', onclick: () => {
+        const rows = [...rowsHolder.children].map((r) => r.read());
+        const next = rows.reduce((m, r) => Math.max(m, r.rank_to || 0), 0) + 1;
+        addRow(next <= 100 ? { rank_from: next, rank_to: next, keys: '' } : null);
+      } }, '+ 순위 추가'));
+    function getRules() {
+      const rules = [...rowsHolder.children].map((r) => r.read())
+        .sort((a, b) => a.rank_from - b.rank_from);
+      let prev = 0;
+      for (const r of rules) {
+        const ints = [r.rank_from, r.rank_to, r.keys].every((n) => Number.isInteger(n));
+        if (!ints || r.rank_from < 1 || r.rank_to > 100 || r.rank_to < r.rank_from) throw new Error('순위는 1~100위, 끝 순위는 시작 순위 이상이어야 합니다.');
+        if (r.keys < 1 || r.keys > 1000) throw new Error('열쇠는 1~1000개로 입력하세요.');
+        if (r.rank_from <= prev) throw new Error(rankRange(r) + ' 구간이 앞 구간과 겹칩니다.');
+        prev = r.rank_to;
+      }
+      if (rules.length > 20) throw new Error('보상은 최대 20줄입니다.');
+      return rules;
+    }
+    return { element, getRules };
+  }
+
+  async function saveRewards(button, rpcName, args, editor, success) {
+    let rules;
+    try { rules = editor.getRules(); } catch (error) { toast(error.message, true); return false; }
+    return act(button, () => rpc(rpcName, Object.assign({}, args, { p_rules: rules })).then(() => true), success);
+  }
+
   async function pageChallenges() {
     loading('challenges', '챌린지');
-    const list = await rpc('admin_list_challenges');
+    const [list, defaults] = await Promise.all([
+      rpc('admin_list_challenges'),
+      rpc('admin_get_reward_defaults'),
+    ]);
+    const defaultsEditor = rewardEditor(defaults);
     shell('challenges', [
       h('div', { class: 'page-head' }, h('h1', null, '챌린지'),
         h('a', { class: 'btn lime', href: '#/challenges/new' }, '+ 새 챌린지')),
@@ -510,7 +578,18 @@
         { label: '참가자', num: true, render: (c) => fmtNum(c.players) },
         { label: '시도/성공', num: true, render: (c) => fmtNum(c.attempts) + ' / ' + fmtNum(c.accepted) },
         { label: '최고 기록', num: true, render: (c) => fmtMs(c.best_ms) },
+        { label: '열쇠 보상', render: (c) => [
+          h('div', { class: 'small' }, rewardSummary(c.rewards)),
+          c.rewards_settled_at ? h('span', { class: 'badge' }, '지급 완료') : null,
+        ] },
       ], list, { empty: '챌린지가 없습니다.', onRow: (c) => go('#/challenges/' + encodeURIComponent(c.id)) })),
+      h('div', { class: 'card' }, h('h2', null, '기본 열쇠 보상'),
+        h('p', { class: 'muted small' }, '새로 만드는 챌린지에 이 보상이 들어갑니다. 챌린지마다 상세 화면에서 따로 바꿀 수 있고, 이미 만든 챌린지는 바뀌지 않습니다. 챌린지가 끝나면 앱 전체 랭킹 순위대로 자동 지급됩니다(5분 간격).'),
+        defaultsEditor.element,
+        h('div', { class: 'row', style: 'margin-top:12px' },
+          h('button', { class: 'btn', onclick: async (e) => {
+            if (await saveRewards(e.currentTarget, 'admin_set_reward_defaults', {}, defaultsEditor, '기본 보상을 저장했습니다.')) route();
+          } }, '기본 보상 저장'))),
     ]);
   }
 
@@ -559,9 +638,10 @@
 
   async function pageChallenge(id) {
     loading('challenges', '챌린지');
-    const [list, scores] = await Promise.all([
+    const [list, scores, rewards] = await Promise.all([
       rpc('admin_list_challenges'),
       rpc('admin_challenge_scores', { p_id: id, p_limit: 200 }),
+      rpc('admin_challenge_rewards', { p_id: id }),
     ]);
     const c = list.find((x) => x.id === id);
     if (!c) throw new Error('challenge_not_found');
@@ -635,6 +715,7 @@
               h('label', { class: 'field' }, '종료', ends)),
             h('p', { class: 'muted small' }, '보드는 만든 뒤 바꿀 수 없습니다. 시작한 챌린지는 시작 시각을, 끝난 챌린지는 종료 시각을 바꿀 수 없습니다.'),
             actions))),
+      rewardsCard(c, rewards),
       h('div', { class: 'card' }, h('h2', null, '기록 (' + scores.length + ')'),
         h('p', { class: 'muted small' }, '랭킹 비공개 회원의 기록도 함께 보입니다. 앱 전체 랭킹에는 랭킹 참여·공개 프로필인 회원만 나옵니다.'),
         table([
@@ -647,6 +728,34 @@
           { label: '', render: (r) => h('button', { class: 'btn ghost small', onclick: (e) => removeScore(e.currentTarget, r.user_id, c.id) }, '기록 삭제') },
         ], scores, { empty: '아직 기록이 없습니다.' })),
     ]);
+  }
+
+  function rewardsCard(c, rewards) {
+    if (rewards.settled_at) {
+      return h('div', { class: 'card' }, h('h2', null, '열쇠 보상'),
+        h('div', { class: 'notice ok' }, fmtDate(rewards.settled_at) + '에 지급했습니다. 보상: ' + rewardSummary(rewards.rules)),
+        table([
+          { label: '순위', num: true, render: (r) => r.rank },
+          { label: '회원', render: (r) => [h('a', { href: '#/users/' + r.user_id }, r.display_name || '—'), h('div', { class: 'muted small' }, r.email || '')] },
+          { label: '기록', num: true, render: (r) => fmtMs(r.elapsed_ms) },
+          { label: '열쇠', num: true, render: (r) => fmtNum(r.keys) + '개' },
+        ], rewards.payouts, { empty: '받을 회원이 없었습니다.' }));
+    }
+    const editor = rewardEditor(rewards.rules);
+    return h('div', { class: 'card' }, h('h2', null, '열쇠 보상'),
+      h('p', { class: 'muted small' }, '챌린지가 끝나면 앱 전체 랭킹(랭킹 참여·공개 프로필) 순위대로 열쇠를 줍니다. 이용 정지 회원은 건너뛰고 다음 회원이 그 순위를 받습니다. 지급 전까지 바꿀 수 있습니다.'),
+      editor.element,
+      h('div', { class: 'row', style: 'margin-top:12px' },
+        h('button', { class: 'btn', onclick: async (e) => {
+          if (await saveRewards(e.currentTarget, 'admin_set_challenge_rewards', { p_id: c.id }, editor, '보상을 저장했습니다.')) route();
+        } }, '보상 저장'),
+        c.status === 'ended' ? h('button', { class: 'btn lime', onclick: async (e) => {
+          const button = e.currentTarget;
+          const ok = await ask({ title: '지금 지급할까요?', message: '저장된 보상(' + rewardSummary(rewards.rules) + ')을 지금 순위대로 지급합니다. 지급은 한 번만 할 수 있습니다.', confirm: '지급' });
+          if (!ok) return;
+          const result = await act(button, () => rpc('admin_settle_challenge_rewards', { p_id: c.id }));
+          if (result) { toast(fmtNum(result.paid) + '명에게 지급했습니다.'); route(); }
+        } }, '지금 지급') : null));
   }
 
   async function removeScore(button, userId, challengeId) {

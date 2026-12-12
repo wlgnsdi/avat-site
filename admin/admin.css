@@ -188,3 +188,8 @@ dialog form { display: grid; gap: 12px; }
 a.game-pick:hover { border-color: var(--green); box-shadow: 0 0 0 2px var(--tint); }
 .game-pick.off { opacity: .5; }
 .board.preview { aspect-ratio: auto; height: auto; }
+
+/* Challenge key reward rules */
+.reward-rows { display: grid; gap: 8px; margin-bottom: 8px; }
+.reward-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.reward-row .input { width: 76px; }
