@@ -80,7 +80,7 @@
       <p class="en">A brain game app with twelve puzzle and strategy games, from beginner to expert. Compete with friends and other players on the same daily challenges.</p>
       <p class="muted"><span class="ko">Android 출시 · iOS 준비 중</span><span class="en">Out now on Android · iOS coming soon</span></p>
       <nav class="links">
-        <a href="https://play.google.com/store/apps/details?id=com.daydrawinglab.angelgame" rel="noopener"><span class="ko">Google Play에서 받기</span><span class="en">Get it on Google Play</span></a>
+        <a id="play-link" href="https://play.google.com/store/apps/details?id=com.daydrawinglab.angelgame&amp;referrer=utm_source%3Dhomepage%26utm_medium%3Dweb" rel="noopener"><span class="ko">Google Play에서 받기</span><span class="en">Get it on Google Play</span></a>
       </nav>
       <nav class="links small">
         <a class="secondary" href="privacy.html"><span class="ko">개인정보처리방침</span><span class="en">Privacy Policy</span></a>
@@ -122,6 +122,13 @@
   </footer>
 </main>
 <script>
+  // 앱 공유 링크(?from=share)로 들어온 방문자는 Play 설치 출처를 따로 남깁니다(Play Console 획득 보고서의 UTM).
+  (function () {
+    var m = /[?&]from=([a-z0-9_]{1,30})(?:&|$)/.exec(location.search);
+    if (!m) return;
+    var link = document.getElementById('play-link');
+    link.href = link.href.replace('utm_source%3Dhomepage', 'utm_source%3D' + m[1]);
+  })();
   document.querySelectorAll('.lang-switch button').forEach(function (btn) {
     btn.addEventListener('click', function () {
       var lang = btn.getAttribute('data-lang');
