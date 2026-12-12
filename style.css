@@ -57,3 +57,4 @@ nav.links.small a { padding: 9px 16px; font-size: 14px; }
 nav.links.small a.secondary { background: var(--canvas); }
 .todo { background: #fff3b0; padding: 0 4px; border-radius: 4px; }
 @media (max-width: 520px) { .product { flex-direction: column; } }
+nav.links.small a::after { content: none; }
