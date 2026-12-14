@@ -77,9 +77,11 @@
     invalid_role: '역할이 올바르지 않습니다.',
     admin_not_found: '관리자 목록에 없는 이메일입니다.',
     invalid_platform: '플랫폼이 올바르지 않습니다.',
-    invalid_version: '버전은 1.2.3처럼 숫자 세 자리로 입력하세요.',
+    invalid_version: '버전은 1.2.3 또는 1.2.3+4 형식으로 입력하세요.',
     min_above_latest: '최소 지원 버전은 최신 버전보다 높을 수 없습니다.',
     invalid_store_url: '스토어 주소는 https://, itms-apps://, market:// 로 시작해야 합니다.',
+    invalid_rows: '올릴 판 목록 형식이 올바르지 않습니다.',
+    too_many_rows: '한 번에 500판까지 올릴 수 있습니다.',
   };
 
   const state = { me: null, route: null };
@@ -221,6 +223,7 @@
     'challenge.rewards': '챌린지 보상 설정', 'challenge.settle': '챌린지 보상 지급', 'rewards.defaults': '기본 보상 설정',
     'admin.set': '관리자 지정', 'admin.remove': '관리자 제외',
     'app_release.update': '앱 버전 수정',
+    'duel_pool.add': '도전장 퍼즐 추가',
   };
 
   function table(columns, rows, options) {
@@ -408,6 +411,7 @@
   const NAV = [
     ['dashboard', '대시보드'],
     ['challenges', '챌린지'],
+    ['duel-pool', '도전장 퍼즐'],
     ['users', '가입자'],
     ['reports', '닉네임 신고'],
     ['purchases', '결제 내역'],
@@ -444,6 +448,7 @@
       else if (section === 'challenges' && arg === 'new') await pageChooseGame();
       else if (section === 'challenges' && arg) await pageChallenge(decodeURIComponent(arg));
       else if (section === 'challenges') await pageChallenges();
+      else if (section === 'duel-pool') await pageDuelPool();
       else if (section === 'users' && arg) await pageUser(decodeURIComponent(arg));
       else if (section === 'users') await pageUsers();
       else if (section === 'purchases') await pagePurchases();
@@ -1054,6 +1059,155 @@
     return svgImage(gen.preview(game, JSON.stringify(puzzle), answer ? JSON.stringify(answer) : null), GAME_TITLES[game]);
   }
 
+  // ---------------------------------------------------------------------
+  // Friend-duel puzzle pool (docs/friend-duels.md, section 2)
+  // ---------------------------------------------------------------------
+  // Same list as duelGames in tool/duel_pool_test.dart. rectangle_count has
+  // too few distinct boards for duels.
+  const DUEL_GAMES = ['attribute_set', 'balance_scale', 'color_link', 'hexagon_sum',
+    'knight_tour', 'symmetry_puzzle', 'target_sum_rectangles'];
+  const DUEL_TARGET = 200;
+  const DUEL_LOW = 50;
+
+  // Sorted-key JSON, so the same board made twice is caught before upload.
+  function canonicalJson(value) {
+    if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+    if (value && typeof value === 'object') {
+      return '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + canonicalJson(value[k])).join(',') + '}';
+    }
+    return JSON.stringify(value);
+  }
+
+  async function pageDuelPool() {
+    loading('duel-pool', '도전장 퍼즐');
+    const stock = await rpc('admin_duel_pool_stock') || [];
+    const gen = GEN();
+    const byKey = {};
+    for (const row of stock) byKey[row.game_id + '|' + row.difficulty] = row;
+    const rows = [];
+    for (const game of DUEL_GAMES) {
+      for (const difficulty of DIFFICULTIES) {
+        rows.push(Object.assign({ game_id: game, difficulty, active: 0, unused: 0, retired: 0 },
+          byKey[game + '|' + difficulty] || {}));
+      }
+    }
+    const low = rows.filter((r) => r.unused < DUEL_LOW);
+
+    const gameSelect = h('select', { class: 'input' },
+      h('option', { value: '' }, '모든 게임'),
+      DUEL_GAMES.map((g) => h('option', { value: g }, GAME_TITLES[g] || g)));
+    const diffSelect = h('select', { class: 'input' },
+      h('option', { value: '' }, '모든 난이도'),
+      DIFFICULTIES.map((d) => h('option', { value: d }, d)));
+    const targetInput = h('input', { class: 'input mono', type: 'number', min: 1, max: 1000, value: DUEL_TARGET });
+    const fillButton = h('button', { class: 'btn lime', onclick: fill }, '목표까지 채우기');
+    const progress = h('p', { class: 'muted small' });
+
+    // Boards still needed per game and difficulty to reach the target
+    // (counting boards in the pool that are not retired).
+    function plan(target) {
+      return rows.filter((r) => (!gameSelect.value || r.game_id === gameSelect.value) &&
+        (!diffSelect.value || r.difficulty === diffSelect.value))
+        .map((r) => ({ game: r.game_id, difficulty: r.difficulty, need: Math.max(0, target - r.active) }))
+        .filter((p) => p.need > 0);
+    }
+
+    // Runs the generator for one game and difficulty, a few boards per tick
+    // so the page stays responsive.
+    function generateBoards(game, difficulty, need) {
+      return new Promise((resolve) => {
+        const seen = new Set();
+        const out = [];
+        let seed = 1 + Math.floor(Math.random() * 2000000000);
+        let tries = 0;
+        const maxTries = need * 20;
+        function step() {
+          const until = Date.now() + 40;
+          while (out.length < need && tries < maxTries && Date.now() < until) {
+            tries++;
+            try {
+              const draft = JSON.parse(gen.generate(game, difficulty, seed++));
+              if (draft.error) continue;
+              const key = canonicalJson(draft.puzzle);
+              if (seen.has(key)) continue;
+              seen.add(key);
+              out.push({ game_id: game, difficulty, puzzle_data: draft.puzzle, answer_data: draft.answer });
+            } catch (_) { /* counted as a try */ }
+          }
+          progress.textContent = gameLabel(game, difficulty) + ' 생성 중… ' + out.length + ' / ' + need;
+          if (out.length < need && tries < maxTries) setTimeout(step, 0); else resolve(out);
+        }
+        step();
+      });
+    }
+
+    async function fill() {
+      if (!gen) { toast('생성기(challenge-gen.js)를 불러오지 못했습니다. 새로고침해 보세요.', true); return; }
+      const target = Math.trunc(Number(targetInput.value));
+      if (!(target >= 1 && target <= 1000)) { toast('목표는 1~1000판입니다.', true); return; }
+      const jobs = plan(target);
+      const total = jobs.reduce((sum, j) => sum + j.need, 0);
+      if (!total) { toast('이미 목표만큼 있습니다.'); return; }
+      const ok = await ask({
+        title: '도전장 퍼즐을 채울까요?',
+        message: jobs.length + '개 묶음에 ' + fmtNum(total) + '판을 만들어 올립니다. 서버가 판마다 형식과 정답을 다시 검사합니다. 올린 판은 지울 수 없고 사용 중지만 할 수 있습니다.',
+        confirm: '채우기',
+      });
+      if (!ok) return;
+      fillButton.disabled = gameSelect.disabled = diffSelect.disabled = targetInput.disabled = true;
+      let added = 0;
+      let duplicates = 0;
+      const failures = [];
+      try {
+        for (const job of jobs) {
+          const boards = await generateBoards(job.game, job.difficulty, job.need);
+          for (let i = 0; i < boards.length; i += 200) {
+            progress.textContent = gameLabel(job.game, job.difficulty) + ' 올리는 중… ' + Math.min(i + 200, boards.length) + ' / ' + boards.length;
+            const result = await rpc('admin_add_duel_puzzles', { p_rows: boards.slice(i, i + 200) });
+            added += result.added;
+            for (const r of result.rejected) {
+              if (r.reason === 'duplicate') duplicates++;
+              else failures.push(gameLabel(job.game, job.difficulty) + ': ' + errorText({ message: r.reason }));
+            }
+          }
+        }
+        progress.textContent = '';
+        toast(fmtNum(added) + '판을 추가했습니다.' + (duplicates ? ' 이미 있던 판 ' + fmtNum(duplicates) + '개는 건너뛰었습니다.' : ''));
+        if (failures.length) toast('서버가 거절한 판 ' + failures.length + '개: ' + failures.slice(0, 3).join(' / '), true);
+        await pageDuelPool();
+      } catch (error) {
+        progress.textContent = '';
+        toast(errorText(error) + (added ? ' (그 전까지 ' + fmtNum(added) + '판 추가됨)' : ''), true);
+        fillButton.disabled = gameSelect.disabled = diffSelect.disabled = targetInput.disabled = false;
+      }
+    }
+
+    shell('duel-pool', [
+      h('div', { class: 'page-head' }, h('h1', null, '도전장 퍼즐')),
+      h('p', { class: 'muted' },
+        '친구 도전장은 이 풀에서 두 사람 모두 본 적 없는 판을 고릅니다. ' +
+        '남은 판(아직 어떤 도전장에도 쓰이지 않은 판)이 ' + DUEL_LOW + '판 아래면 채우세요.'),
+      low.length ? h('div', { class: 'notice danger' }, '남은 판이 ' + DUEL_LOW + '판 아래인 묶음 ' + low.length + '개') : null,
+      h('div', { class: 'card' },
+        h('h2', null, '채우기'),
+        h('div', { class: 'form-grid' },
+          h('label', { class: 'field' }, '게임', gameSelect),
+          h('label', { class: 'field' }, '난이도', diffSelect),
+          h('label', { class: 'field' }, '목표 판 수 (묶음마다)', targetInput)),
+        h('div', { class: 'row', style: 'margin-top:12px' }, fillButton),
+        progress),
+      h('div', { class: 'card' },
+        h('h2', null, '재고'),
+        table([
+          { label: '게임', render: (r) => GAME_TITLES[r.game_id] || r.game_id },
+          { label: '난이도', render: (r) => r.difficulty },
+          { label: '사용 가능', num: true, render: (r) => fmtNum(r.active) },
+          { label: '남은 판', num: true, render: (r) => r.unused < DUEL_LOW ? h('b', { class: 'danger-text' }, fmtNum(r.unused)) : fmtNum(r.unused) },
+          { label: '사용 중지', num: true, render: (r) => fmtNum(r.retired) },
+        ], rows)),
+    ]);
+  }
+
   async function pageChooseGame() {
     loading('challenges', '새 챌린지');
     let supported = [];
@@ -1464,11 +1618,11 @@
   // ---------------------------------------------------------------------
   // App versions (public.app_release_policy)
   // ---------------------------------------------------------------------
-  const VERSION_RE = /^\d+\.\d+\.\d+$/;
+  const VERSION_RE = /^\d+\.\d+\.\d+(?:\+\d+)?$/;
   function compareVersions(a, b) {
-    const x = a.split('.').map(Number);
-    const y = b.split('.').map(Number);
-    for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    const x = a.replace('+', '.').split('.').map(Number);
+    const y = b.replace('+', '.').split('.').map(Number);
+    for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1;
     return 0;
   }
   const PLATFORMS = [

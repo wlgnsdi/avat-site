@@ -193,3 +193,4 @@ a.game-pick:hover { border-color: var(--green); box-shadow: 0 0 0 2px var(--tint
 .reward-rows { display: grid; gap: 8px; margin-bottom: 8px; }
 .reward-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .reward-row .input { width: 76px; }
+.danger-text { color: var(--danger); }
