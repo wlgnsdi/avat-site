@@ -124,11 +124,15 @@
 </main>
 <script>
   // 앱 공유 링크(?from=share)로 들어온 방문자는 Play 설치 출처를 따로 남깁니다(Play Console 획득 보고서의 UTM).
+  // 매체는 app_share로, 캠페인은 daily로 적어서 홈페이지 유입(web)·검색 유입(seo)과 구분됩니다.
   (function () {
     var m = /[?&]from=([a-z0-9_]{1,30})(?:&|$)/.exec(location.search);
     if (!m) return;
     var link = document.getElementById('play-link');
-    link.href = link.href.replace('utm_source%3Dhomepage', 'utm_source%3D' + m[1]);
+    link.href = link.href.replace(
+      'utm_source%3Dhomepage%26utm_medium%3Dweb',
+      'utm_source%3D' + m[1] + '%26utm_medium%3Dapp_share%26utm_campaign%3Ddaily'
+    );
   })();
   // 게임 둘러보기 링크는 보고 있는 언어의 앱 소개 페이지로 보냅니다.
   function setExplore(lang) {
