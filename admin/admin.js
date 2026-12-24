@@ -26,6 +26,11 @@
     hexagon_sum: '헥사곤',
     balance_scale: '양팔 저울',
   };
+  // Taken off the app's catalogue, so no new challenges are made for them.
+  // The title above stays, because the challenges already on record keep
+  // showing their name. 네모 세기 went on 2026-12-19; see
+  // docs/game-review-2026-12-19.
+  const RETIRED_GAMES = ['rectangle_count'];
   // Games whose boards come from the compiled app generator (challenge-gen.js).
   // Slitherlink keeps its own hand editor.
   const GEN = () => window.ChallengeGen || null;
@@ -1215,7 +1220,7 @@
     try { supported = await rpc('admin_ranked_games') || []; } catch (error) { supported = ['slitherlink']; supportError = error; }
     const gen = GEN();
     const generated = gen ? Array.from(gen.games) : [];
-    const ids = ['slitherlink', ...Object.keys(GAME_TITLES).filter((g) => g !== 'slitherlink')];
+    const ids = ['slitherlink', ...Object.keys(GAME_TITLES).filter((g) => g !== 'slitherlink' && !RETIRED_GAMES.includes(g))];
     const card = (id) => {
       const serverOk = supported.includes(id);
       const clientOk = id === 'slitherlink' || generated.includes(id);

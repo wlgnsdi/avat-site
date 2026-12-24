@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page not found | Plan Play</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#111613">
+  <script>
+  (function () {
+    var langs = ["en", "ko", "ja", "zh-hans", "zh-hant", "es", "pt", "fr", "de", "it", "tr", "id", "vi", "pl", "nl", "ru", "uk", "sv", "da", "nb", "fi", "cs", "ro", "hu", "el", "bg", "hr", "ms", "fil", "sw", "th", "hi", "bn", "my", "km", "lo", "ar", "he", "fa", "ur"];
+    var seg = location.pathname.split("/").filter(Boolean)[0];
+    var target = langs.indexOf(seg) !== -1 ? "/" + seg + "/" : "/en/";
+    if (location.pathname !== target) location.replace(target);
+  })();
+  </script>
+  <meta http-equiv="refresh" content="0; url=/en/">
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <header class="site">
+    <a href="/en/"><img class="mark" src="/icon.png" alt="" width="48" height="48"></a>
+    <div class="brand">
+      <small>avat</small>
+      <strong><a class="plain" href="/en/">Plan Play</a></strong>
+    </div>
+  </header>
+  <h1>Page not found</h1>
+  <p class="lead">This page has moved. Taking you to Plan Play&hellip;</p>
+  <nav class="links"><a href="/en/" rel="noopener">Plan Play</a></nav>
+</main>
+</body>
+</html>
