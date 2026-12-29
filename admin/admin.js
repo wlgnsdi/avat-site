@@ -25,12 +25,26 @@
     knight_tour: '기사의 여행',
     hexagon_sum: '헥사곤',
     balance_scale: '양팔 저울',
+    lamp_grid: '등불 놓기',
+    mental_rotation: '같은 모양 찾기',
+    sliding_tiles: '숫자 밀기',
+    largest_value: '가장 큰 값',
+    next_picture: '다음 그림 고르기',
+    picture_pairs: '같은 그림 짝',
+    number_memory: '숫자 위치 기억',
+    montage_memory: '몽타주 기억',
+    secret_code: '비밀 코드',
+    equation_fill: '등식 만들기',
   };
   // Taken off the app's catalogue, so no new challenges are made for them.
   // The title above stays, because the challenges already on record keep
   // showing their name. 네모 세기 went on 2026-12-19; see
   // docs/game-review-2026-12-19.
   const RETIRED_GAMES = ['rectangle_count'];
+  // Played from a server board in duels only: a shared challenge can be
+  // started again on the same board, and a solved 비밀 코드 then only needs
+  // typing in. Not offered for new challenges.
+  const DUEL_ONLY_GAMES = ['secret_code'];
   // Games whose boards come from the compiled app generator (challenge-gen.js).
   // Slitherlink keeps its own hand editor.
   const GEN = () => window.ChallengeGen || null;
@@ -198,6 +212,14 @@
     return m + ':' + String(sec).padStart(2, '0') + '.' + String(cs % 100).padStart(2, '0');
   }
   function fmtNum(n) { return Number(n || 0).toLocaleString('ko-KR'); }
+  let regionNames = null;
+  try { regionNames = new Intl.DisplayNames(['ko'], { type: 'region' }); } catch (_) { /* 코드만 표시 */ }
+  function countryLabel(code) {
+    if (!code) return '미확인';
+    let name = code;
+    try { name = (regionNames && regionNames.of(code)) || code; } catch (_) { /* 모르는 코드 */ }
+    return name === code ? code : name + ' (' + code + ')';
+  }
   function pad(n) { return String(n).padStart(2, '0'); }
   function toLocalInput(value) {
     const d = new Date(value);
@@ -1068,9 +1090,10 @@
   // Friend-duel puzzle pool (docs/friend-duels.md, section 2)
   // ---------------------------------------------------------------------
   // Same list as duelGames in tool/duel_pool_test.dart. rectangle_count has
-  // too few distinct boards for duels.
-  const DUEL_GAMES = ['attribute_set', 'balance_scale', 'color_link', 'hexagon_sum',
-    'knight_tour', 'symmetry_puzzle', 'target_sum_rectangles'];
+  // too few distinct boards for duels. slitherlink boards come from the same
+  // generator here; its shared challenges still use the editor.
+  const DUEL_GAMES = ['attribute_set', 'balance_scale', 'color_link', 'equation_fill', 'hexagon_sum',
+    'knight_tour', 'lamp_grid', 'largest_value', 'mental_rotation', 'montage_memory', 'next_picture', 'number_memory', 'picture_pairs', 'secret_code', 'slitherlink', 'sliding_tiles', 'symmetry_puzzle', 'target_sum_rectangles'];
   const DUEL_TARGET = 200;
   const DUEL_LOW = 50;
 
@@ -1220,7 +1243,7 @@
     try { supported = await rpc('admin_ranked_games') || []; } catch (error) { supported = ['slitherlink']; supportError = error; }
     const gen = GEN();
     const generated = gen ? Array.from(gen.games) : [];
-    const ids = ['slitherlink', ...Object.keys(GAME_TITLES).filter((g) => g !== 'slitherlink' && !RETIRED_GAMES.includes(g))];
+    const ids = ['slitherlink', ...Object.keys(GAME_TITLES).filter((g) => g !== 'slitherlink' && !RETIRED_GAMES.includes(g) && !DUEL_ONLY_GAMES.includes(g))];
     const card = (id) => {
       const serverOk = supported.includes(id);
       const clientOk = id === 'slitherlink' || generated.includes(id);
@@ -1382,7 +1405,11 @@
 
   async function pageUsers() {
     loading('users', '가입자');
-    const data = await rpc('admin_list_users', { p_query: usersView.query || null, p_limit: PAGE_SIZE, p_offset: usersView.offset });
+    const [data, geo] = await Promise.all([
+      rpc('admin_list_users', { p_query: usersView.query || null, p_limit: PAGE_SIZE, p_offset: usersView.offset }),
+      // 국가 마이그레이션을 적용하기 전에도 가입자 목록은 열려야 합니다.
+      rpc('admin_member_countries').catch(() => null),
+    ]);
     const search = h('input', { class: 'input', type: 'search', placeholder: '이메일, 닉네임, 회원 ID', value: usersView.query, style: 'min-width:260px' });
     const form = h('form', { class: 'row' }, search, h('button', { class: 'btn', type: 'submit' }, '검색'));
     form.addEventListener('submit', (e) => { e.preventDefault(); usersView.query = search.value.trim(); usersView.offset = 0; route(); });
@@ -1390,6 +1417,13 @@
     const to = usersView.offset + data.rows.length;
     shell('users', [
       h('div', { class: 'page-head' }, h('h1', null, '가입자'), form),
+      geo ? h('div', { class: 'card' }, h('h2', null, '국가별 가입자'),
+        h('div', { class: 'row' },
+          geo.countries.map((c) => h('span', { class: 'badge' }, countryLabel(c.country) + ' ' + fmtNum(c.count) + '명')),
+          h('span', { class: 'badge ended' }, '미확인 ' + fmtNum(geo.unknown) + '명')),
+        h('p', { class: 'muted small' }, new Date(geo.starts_at) > new Date()
+          ? fmtDate(geo.starts_at) + '부터 기록합니다.'
+          : '가입 국가가 아니라 최근 접속 국가입니다. VPN을 쓰면 다를 수 있고, 기록을 시작한 뒤 접속하지 않은 회원은 미확인입니다.')) : null,
       h('div', { class: 'card' },
         h('div', { class: 'row', style: 'margin-bottom:8px' },
           h('span', { class: 'muted small' }, '총 ' + fmtNum(data.total) + '명' + (data.total ? ' · ' + from + '–' + to : '')),
@@ -1398,10 +1432,11 @@
           h('button', { class: 'btn ghost small', disabled: to >= data.total, onclick: () => { usersView.offset += PAGE_SIZE; route(); } }, '다음')),
         table([
           { label: '이메일', render: (u) => [h('div', null, u.email || '(이메일 없음)'), h('div', { class: 'row' }, userState(u))] },
-          { label: '닉네임', render: (u) => u.display_name || '—' },
+          { label: '닉네임', render: (u) => u.display_name || '—', class: 'nowrap' },
+          { label: '국가', render: (u) => countryLabel(u.country), class: 'nowrap' },
           { label: '가입', render: (u) => fmtDate(u.created_at), class: 'nowrap' },
           { label: '최근 로그인', render: (u) => fmtDate(u.last_sign_in_at), class: 'nowrap' },
-          { label: '랭킹', render: (u) => u.leaderboard_opt_in ? (u.public_profile ? '전체 공개' : '친구만') : '—' },
+          { label: '랭킹', render: (u) => u.leaderboard_opt_in ? (u.public_profile ? '전체 공개' : '친구만') : '—', class: 'nowrap' },
           { label: '열쇠', num: true, render: (u) => fmtNum(u.balance) + (u.paid_balance ? ' (유료 ' + fmtNum(u.paid_balance) + ')' : '') },
           { label: '기록', num: true, render: (u) => fmtNum(u.score_count) },
         ], data.rows, { empty: '검색 결과가 없습니다.', onRow: (u) => go('#/users/' + u.user_id) })),
@@ -1505,6 +1540,7 @@
             h('dt', null, '가입'), h('dd', null, fmtDate(u.created_at)),
             h('dt', null, '이메일 인증'), h('dd', null, fmtDate(u.email_confirmed_at)),
             h('dt', null, '최근 로그인'), h('dd', null, fmtDate(u.last_sign_in_at)),
+            h('dt', null, '최근 접속 국가'), h('dd', null, countryLabel(u.country) + (u.country_seen_at ? ' · ' + fmtDate(u.country_seen_at) + ' 확인' : '')),
             h('dt', null, '랭킹'), h('dd', null, u.leaderboard_opt_in ? (u.public_profile ? '참여 · 전체 공개' : '참여 · 친구만') : '미참여'),
             h('dt', null, '친구'), h('dd', null, fmtNum(u.friend_count) + '명'),
             h('dt', null, '동기화 기록'), h('dd', null, fmtNum(u.personal_attempt_count) + '건'))),
